@@ -11,6 +11,7 @@ import type { ComputerConfig } from "./config.ts";
 import { WindowIdentity, hostIdentityPeer, remoteIdentityPeer } from "./window-identity.ts";
 import { SingleConnectionHttpTransport } from "./http-transport.ts";
 import { SSH_OPTIONS, localRunner, remoteCommand, sshRunner } from "./runner.ts";
+import { directWindowsRunner, remoteWindowsSha256, sessionSshArguments, windowsSshRunner } from "./windows-ssh.ts";
 import { sha256Files, verifyBundledRuntime } from "./native-runtime.ts";
 import type { NativePlatform } from "./observation-source.ts";
 import { NativeVisuals, VisualSettings, nativeVisualOptions, type WindowObserver } from "./native-visuals.ts";
@@ -137,6 +138,8 @@ const timelineLength = (args: Record<string, unknown>) => {
 /** Owned platform-native MCP child; Windows-host control can run through WSL interop. */
 export class McpDriver implements Driver {
   private nativeVisualsAvailable = false;
+  /** Window reads ask the driver to restore a minimized window invisibly for one capture (LPT-1939). */
+  private peekMinimized = false;
   readonly desktopActivity?: DesktopActivity;
   private activityConnection?: ActivityConnection;
   private activityClosed = false;
@@ -185,8 +188,8 @@ export class McpDriver implements Driver {
   get windowRestore(): boolean { return ["windows-window-restore", "windows-window-management", "windows-desktop"].includes(this.config.runtime ?? ""); }
   /** Old profiles cannot borrow state-bound management from matching version numbers. */
   get windowManagement(): boolean { return ["windows-window-management", "windows-desktop"].includes(this.config.runtime ?? ""); }
-  /** Bundled Windows runtimes and checked override builds may hold windows; one without claim_window refuses the call. */
-  get windowClaims(): boolean { return this.platform === "windows" && (this.bundledWindows || this.config.driverOverride === true); }
+  /** Only the shipped Windows bytes, a Windows bundle or an explicit override may hold windows. */
+  get windowClaims(): boolean { return this.platform === "windows" && (this.bundledWindows || this.forkRuntime === WINDOW_MANAGEMENT_RUNTIME || this.config.driverOverride === true); }
   /** The name other agents see on a window this session holds: the session's label and this Pi process. */
   holder(): string {
     const label = this.sessionLabel?.()?.replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 40);
@@ -228,7 +231,7 @@ export class McpDriver implements Driver {
       void this.closeClient().catch(() => undefined);
     }));
     if (this.windowLifetime) this.windowIdentity = new WindowIdentity(config.endpoint ? remoteIdentityPeer(config.endpoint.identityPort, "127.0.0.1", config.endpoint.identityAuth ?? config.endpoint.relay)
-      : hostIdentityPeer(config.ssh ? sshRunner(config.ssh, config.interop) : localRunner(config.interop ?? process.env.WSL_INTEROP)));
+      : hostIdentityPeer(config.ssh ? config.sshWindows ? windowsSshRunner(config.ssh) : sshRunner(config.ssh, config.interop) : localRunner(config.interop ?? process.env.WSL_INTEROP)));
   }
 
   /** Bind a native lifetime only where supported. Unsupported platforms never start a Windows peer. */
@@ -270,7 +273,8 @@ export class McpDriver implements Driver {
         if (this.config.command !== this.config.bundled.command) throw new Error("native_runtime_command_mismatch");
         await verifyBundledRuntime(this.config.bundled, signal, this.config.interop);
       } else if (this.forkRuntime && !this.config.driverOverride) {
-        const hash = this.config.ssh ? (await sshRunner(this.config.ssh).run("sha256sum", [this.config.command], { signal })).split(" ")[0]
+        const hash = this.config.ssh && this.config.sshWindows ? await remoteWindowsSha256(directWindowsRunner(this.config.ssh), this.config.command, signal)
+          : this.config.ssh ? (await sshRunner(this.config.ssh).run("sha256sum", [this.config.command], { signal })).split(" ")[0]
           : (await sha256Files([this.config.command], signal, this.config.interop))[0];
         if (hash !== this.forkRuntime.sha256) throw new Error("Native fork artifact hash mismatch; no Driver process was started.");
       }
@@ -299,7 +303,10 @@ export class McpDriver implements Driver {
         throw new Error("The native fork runtime did not acknowledge its EOF-aware receiver.");
       const { tools } = await client.listTools({}, { signal, timeout: 15_000 });
       this.nativeVisualsAvailable = ["present_agent_activity", "set_agent_visuals"].every(name => tools.some(tool => tool.name === name && tool.inputSchema.type === "object"));
-      if (this.config.bundled || this.config.driverOverride) {
+      // A driver that does not list the argument would reject it as unknown, so older drivers keep refusing minimized reads.
+      this.peekMinimized = this.config.minimizedCapture !== "refuse"
+        && tools.some(tool => tool.name === "get_window_state" && "minimized_capture" in ((tool.inputSchema.properties ?? {}) as Record<string, unknown>));
+      if (this.config.bundled || this.config.driverOverride || this.forkRuntime === WINDOW_MANAGEMENT_RUNTIME) {
         this.nativeTools = new Set(tools.map(tool => tool.name));
         if (this.config.bundled || this.config.runtime === "windows-desktop")
           for (const name of ["list_apps", "list_windows", "get_window_state", "get_desktop_state"])
@@ -384,6 +391,14 @@ export class McpDriver implements Driver {
 
   /** The owned native child; Windows-host control runs through WSL interop, on another machine over SSH. */
   private async stdioTransport(): Promise<StdioClientTransport> {
+    if (this.config.ssh && this.config.sshWindows) {
+      // A Windows machine without WSL: the session helper starts the driver in the interactive session, where its identity peer runs too.
+      const transport = new StdioClientTransport({ command: "ssh", stderr: "pipe",
+        args: sessionSshArguments(this.config.ssh, { file: this.config.command, args: this.envelopes ? ["mcp", "--direct", "--embedded"] : this.config.args ?? ["mcp", "--direct", "--embedded"], env: this.driverVariables() }) });
+      this.stderr = "";
+      transport.stderr?.on("data", (chunk: Buffer) => { this.stderr = (this.stderr + chunk.toString()).slice(-4000); });
+      return transport;
+    }
     if (this.config.ssh) {
       // The driver and its identity peer must start in the same remote Windows session.
       const variables = this.driverVariables();
@@ -465,6 +480,8 @@ export class McpDriver implements Driver {
       return { content: [], structuredContent: { status: "refused", code: "unsupported_native_capability", platform: this.platform, tool: name, attempted: false, fallback: false }, isError: true };
     // Since 0.35 the driver shapes window state for models; the adapter needs the full payload with `elements`.
     if (name === "get_window_state" && compactWindowState(this.connectedVersion ?? this.config.bundled?.driverVersion ?? this.forkRuntime?.version ?? this.version)) args = { ...args, full_output: true };
+    // A minimized window has no fresh pixels; the driver restores it invisibly for the capture and minimizes it again.
+    if (name === "get_window_state" && this.peekMinimized && args.minimized_capture === undefined && args.include_screenshot !== false) args = { ...args, minimized_capture: "peek" };
     // A timeline runs for its own length and a large app (GIMP, Blender) can take over 15 s to show its first window;
     // every other native call answers well within 15 s.
     const timeout = name === "input_timeline" ? 15_000 + timelineLength(args) : name === "launch_app" ? 90_000 : 15_000;
@@ -507,6 +524,7 @@ export class McpDriver implements Driver {
   private async closeClient(): Promise<void> {
     this.detachDesktopActivity();
     this.nativeVisualsAvailable = false;
+    this.peekMinimized = false;
     const client = this.client;
     const transport = this.transport;
     this.client = undefined;
