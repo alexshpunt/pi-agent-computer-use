@@ -9,6 +9,7 @@
 ### Fixed
 
 - An error from a remote Windows PowerShell command no longer carries PowerShell's CLIXML progress records.
+- Windows on another machine can be claimed again. A remote machine that runs the package's own checked Windows driver refused every `claim` with "unsupported", so a window the user had opened could not be taken in either mode. The claim is now admitted for that exact checked driver, still refuses when the driver does not list `claim_window`, and other agents' claims still hold.
 
 ## 0.2.3 — 2026-11-25
 

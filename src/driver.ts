@@ -188,8 +188,8 @@ export class McpDriver implements Driver {
   get windowRestore(): boolean { return ["windows-window-restore", "windows-window-management", "windows-desktop"].includes(this.config.runtime ?? ""); }
   /** Old profiles cannot borrow state-bound management from matching version numbers. */
   get windowManagement(): boolean { return ["windows-window-management", "windows-desktop"].includes(this.config.runtime ?? ""); }
-  /** Bundled Windows runtimes and checked override builds may hold windows; one without claim_window refuses the call. */
-  get windowClaims(): boolean { return this.platform === "windows" && (this.bundledWindows || this.config.driverOverride === true); }
+  /** Only the shipped Windows bytes, a Windows bundle or an explicit override may hold windows. */
+  get windowClaims(): boolean { return this.platform === "windows" && (this.bundledWindows || this.forkRuntime === WINDOW_MANAGEMENT_RUNTIME || this.config.driverOverride === true); }
   /** The name other agents see on a window this session holds: the session's label and this Pi process. */
   holder(): string {
     const label = this.sessionLabel?.()?.replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 40);
@@ -306,7 +306,7 @@ export class McpDriver implements Driver {
       // A driver that does not list the argument would reject it as unknown, so older drivers keep refusing minimized reads.
       this.peekMinimized = this.config.minimizedCapture !== "refuse"
         && tools.some(tool => tool.name === "get_window_state" && "minimized_capture" in ((tool.inputSchema.properties ?? {}) as Record<string, unknown>));
-      if (this.config.bundled || this.config.driverOverride) {
+      if (this.config.bundled || this.config.driverOverride || this.forkRuntime === WINDOW_MANAGEMENT_RUNTIME) {
         this.nativeTools = new Set(tools.map(tool => tool.name));
         if (this.config.bundled || this.config.runtime === "windows-desktop")
           for (const name of ["list_apps", "list_windows", "get_window_state", "get_desktop_state"])
