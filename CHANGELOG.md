@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.4 — 2026-11-29
+
+### Added
+
+- Control windows and displays on a Windows machine over SSH without WSL. Browsers, sandboxes and isolated sessions still require WSL on the remote machine.
+- Read a minimized Windows window using the pinned driver. The driver temporarily restores it invisibly for capture and minimizes it again. The app sees itself as visible during the read; set `minimizedCapture` to `refuse` to disable this behavior.
+- Set a trusted local driver for every project in `~/.pi/agent/computer-use-local.json`; a project-specific driver takes precedence.
+
+### Fixed
+
+- Claim existing windows on remote machines using the package's hash-verified Windows driver. Drivers that do not advertise window claims still refuse them, and claims held by other agents remain protected.
+- Route remote helpers to the active Windows session rather than relying on a hard-coded session number.
+- Remove PowerShell CLIXML progress records from remote command errors.
+
 ## Unreleased
 
 ### Added
