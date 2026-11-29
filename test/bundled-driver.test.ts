@@ -49,10 +49,16 @@ test("bundled startup checks envelopes/schema, forwards interop and display envi
   const backend = new McpDriver({ command: runtime.command, bundled: runtime, interop });
   try {
     expect(backend.platform).toBe("windows");
-    const [result, unsupported] = await Promise.all([backend.call("list_apps", {}), backend.call("unavailable_tool", {})]);
+    const [result, unsupported, unsupportedClaim] = await Promise.all([
+      backend.call("list_apps", {}), backend.call("unavailable_tool", {}),
+      backend.call("claim_window", { pid: 10, window_id: 7, holder: "test" }),
+    ]);
     expect(result.structuredContent).toMatchObject({ environment: { display: "owned-fixture:123", envelopes: "1", telemetry: "false" } });
     expect(unsupported).toMatchObject({ isError: true,
       structuredContent: { code: "unsupported_native_capability", platform: "windows", attempted: false, fallback: false } });
+    // A driver without the advertised tool must refuse before native dispatch, even when the runtime is trusted.
+    expect(unsupportedClaim).toMatchObject({ isError: true,
+      structuredContent: { code: "unsupported_native_capability", tool: "claim_window", attempted: false, fallback: false } });
     await backend.close();
     const calls = (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line));
     expect(calls.filter(call => call.tool).map(call => call.tool)).toEqual(["set_agent_cursor_motion", "get_agent_cursor_state", "list_apps"]);
