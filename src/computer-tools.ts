@@ -300,14 +300,14 @@ export function recordCommand(params: Static<typeof recordParameters>): RecordRu
 }
 
 const inputWindow = Type.String({ description: "Window or viewport address from {search}, {read}, a name or computer_view." });
-const inputTarget = (what: string) => Type.Optional(Type.String({ description: `${what}: a ref from the window's latest {read} (1:a in a window {read}, e12 in a page snapshot) or a Playwright locator such as getByRole('button', { name: 'Save' }).` }));
+const inputTarget = (what: string) => Type.Optional(Type.String({ description: `${what}: prefer a fresh ref (1:a in a window {read}, e12 in a page snapshot) or a unique locator such as getByRole('button', { name: 'Save' }). Scope duplicate matches.` }));
 const coordinate = (description: string) => Type.Optional(Type.Number({ minimum: 0, description }));
-const pointX = "Point instead of target, with y: pixels of the latest image of the window or viewport, or CSS pixels of a browser page. Use a point when a target cannot do the action.";
+const pointX = "Use with y when no ref or locator can perform this action. Use latest window/viewport image pixels or page viewport CSS pixels.";
 const pointY = "Point instead of target, with x.";
 const pointSpace = Type.Optional(StringEnum(["page", "window"] as const, { description: "Browser windows:\npage (default) — refs, locators and CSS points of the page.\nwindow — refs and points of a window {read}, such as the browser's own toolbar." }));
 const modifiersField = Type.Optional(Type.Array(StringEnum(["ctrl", "shift", "alt", "win"] as const), { maxItems: 4, description: "Keys held during the action." }));
-const foregroundField = Type.Optional(Type.Boolean({ description: "Native windows: take the focus for this action and hand it back after it. Without it, input goes to the window in the background and the focus stays where it is." }));
-const locatorTimeout = Type.Optional(Type.Integer({ minimum: 0, maximum: 60000, description: "How long a locator target may take to match one ready element, default 5000." }));
+const foregroundField = Type.Optional(Type.Boolean({ description: "Native windows: request real input in the foreground. Focus return depends on the action and confirmation of input. The default is background where supported." }));
+const locatorTimeout = Type.Optional(Type.Integer({ minimum: 0, maximum: 60000, description: "Time for a unique locator match to become ready, default 5000 ms." }));
 const PAGE_MODIFIERS: Record<string, string> = { ctrl: "Control", shift: "Shift", alt: "Alt", win: "Meta" };
 
 type Endpoint = { target?: string; x?: number; y?: number };
@@ -341,7 +341,7 @@ function holding(modifiers: string[] | undefined, start: number, end: number, ev
 
 const clickSpace = Type.Optional(Type.Union([
   StringEnum(["page", "window"] as const), Type.String({ pattern: "^frame:[a-zA-Z0-9_-]+$" }),
-], { description: 'Browser windows: page (default) — locators, refs and CSS points; window — native refs and window image points (e.g. toolbar); frame:<id> — x and y in the exact page-image from {read} on this window, not a locator.' }));
+], { description: 'Browser windows: page (default) — locators, refs and CSS points; window — native refs and window image points (e.g. toolbar); frame:<id> — x and y in the current page-image from {read}, for a visual target with no working locator.' }));
 
 const clickParameters = Type.Object({
   window: inputWindow, target: inputTarget("The element to click"), x: coordinate(pointX), y: coordinate(pointY), space: clickSpace,
@@ -383,9 +383,9 @@ export function hoverPlan(params: Static<typeof hoverParameters>): InputPlan {
 }
 
 const endpoint = (what: string) => Type.Object({
-  target: Type.Optional(Type.String({ description: `${what}: a ref from the window's latest {read}, or a Playwright locator on browser pages.` })),
+  target: inputTarget(what),
   x: Type.Optional(Type.Number({ minimum: 0 })), y: Type.Optional(Type.Number({ minimum: 0 })),
-}, { additionalProperties: false, description: `${what}: a target, or a point (x and y) in pixels of the window's latest image or CSS pixels of a browser page.` });
+}, { additionalProperties: false, description: `${what}: use a target where possible; otherwise x and y in latest window image pixels or page CSS pixels.` });
 const dragParameters = Type.Object({
   window: inputWindow, from: endpoint("Where the drag starts"), to: endpoint("Where the drag ends"), space: pointSpace,
   via: Type.Optional(Type.Array(Type.Object({ x: Type.Number({ minimum: 0 }), y: Type.Number({ minimum: 0 }) }, { additionalProperties: false }),
@@ -450,7 +450,7 @@ export function typePlan(params: Static<typeof typeParameters>): InputPlan {
 }
 
 const pressParameters = Type.Object({
-  window: inputWindow, key: Type.String({ maxLength: 64, description: "A key with optional modifiers joined by +, such as Enter, ctrl+s, shift+Tab, F5, ArrowDown or a." }),
+  window: inputWindow, key: Type.String({ maxLength: 64, description: "A key or chord, e.g. Enter or ctrl+s. For browser navigation or tab actions use computer_browser instead." }),
   target: inputTarget("The element to focus first; omit for the focused element"), space: pointSpace,
   hold_ms: Type.Optional(Type.Integer({ minimum: 1, maximum: 10000, description: "Native windows: hold the keys down this long, for apps and games that read held keys; a hold always takes the foreground." })),
   foreground: foregroundField,
@@ -703,7 +703,7 @@ export function registerComputerTools(pi: ExtensionAPI, resources: ComputerResou
   const inputAnnotations = { readOnlyHint: false, destructiveHint: true, openWorldHint: true };
   pi.registerTool({
     ...common, name: "computer_click", label: "Computer click",
-    description: "Use computer_click to click an element or a point of a window.",
+    description: "Use computer_click to click a ref or locator, or a point when the action has no working structured target.",
     parameters: fillToolNames(clickParameters, names), annotations: inputAnnotations,
     ...rendered("computer_click"),
     async execute(_id, params, signal, _update, ctx) { return input(params.window, "click", () => clickPlan(params), ctx.cwd, signal); },
@@ -724,7 +724,7 @@ export function registerComputerTools(pi: ExtensionAPI, resources: ComputerResou
   });
   pi.registerTool({
     ...common, name: "computer_scroll", label: "Computer scroll",
-    description: "Use computer_scroll to turn the mouse wheel over an element, a point or the middle of a window or page.",
+    description: "Use computer_scroll to scroll an element or send wheel input at a point or the middle of a window or page.",
     parameters: fillToolNames(scrollParameters, names), annotations: inputAnnotations,
     ...rendered("computer_scroll"),
     async execute(_id, params, signal, _update, ctx) { return input(params.window, "scroll", () => scrollPlan(params), ctx.cwd, signal); },
@@ -745,14 +745,14 @@ export function registerComputerTools(pi: ExtensionAPI, resources: ComputerResou
   });
   pi.registerTool({
     ...common, name: "computer_select", label: "Computer select",
-    description: "Use computer_select to choose options in a list or select element, set a checkbox, radio or toggle, or open an app's menu item.",
+    description: "Use computer_select to choose list options, set a checked state, or invoke a native menu item without a click sequence.",
     parameters: fillToolNames(selectParameters, names), annotations: inputAnnotations,
     ...rendered("computer_select"),
     async execute(_id, params, signal, _update, ctx) { return input(params.window, "select", () => selectPlan(params), ctx.cwd, signal); },
   });
   pi.registerTool({
     ...common, name: "computer_timeline", label: "Computer timeline",
-    description: "Use computer_timeline to play timed key, button, pointer, wheel and pen events in one call.",
+    description: "Use computer_timeline for gestures that need timed key, button, pointer, wheel or pen events.",
     parameters: fillToolNames(timelineParameters, names), annotations: inputAnnotations,
     ...rendered("computer_timeline"),
     async execute(_id, params, signal, _update, ctx) { return input(params.window, "timeline", () => timelinePlan(params), ctx.cwd, signal); },
