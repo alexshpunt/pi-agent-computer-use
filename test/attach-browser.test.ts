@@ -5,6 +5,8 @@ import { WebError, type WebBrowser, type WebLauncher } from "../src/web-browser.
 import { VisualSettings, type WindowObserver } from "../src/native-visuals.ts";
 import { DesktopActivity, type DesktopActivityMessage } from "../src/desktop-activity.ts";
 import { ComputerResources } from "../src/computer-resources.ts";
+import { clickPlan } from "../src/computer-tools.ts";
+import { computerAction } from "../src/provider.ts";
 
 // LPT-850: Playwright attaches to a running Chrome or Edge only in YOLO, binds it to the addressed window, and the
 // session's close detaches through the worker instead of leaving the browser to anyone else.
@@ -16,7 +18,7 @@ function fixture(observer?: WindowObserver, desktopActivity?: DesktopActivity) {
     if (name === "list_windows") return { content: [], structuredContent: { windows: [window] } };
     throw new Error(`Unexpected native call ${name}`);
   });
-  const browser = { close: vi.fn(async () => {}), request: vi.fn(async () => ({})), page: vi.fn(async () => ({ url: "data:", title: "Attach target", snapshot: "- textbox \"Field\"", tabs: [], events: [] })) };
+  const browser = { close: vi.fn(async () => {}), request: vi.fn(async () => ({})), page: vi.fn(async (_operation: string, _args: unknown) => ({ url: "data:", title: "Attach target", snapshot: "- textbox \"Field\"", tabs: [], events: [] })) };
   const launch = vi.fn<WebLauncher>(async () => ({ browser: browser as unknown as WebBrowser,
     opened: { pid: window.pid, version: "155", url: "data:", title: "Attach target", via: "cdp" } }));
   const session = new ComputerSession({ call, identity: vi.fn(async () => `PiComputerUse.${"a".repeat(32)}:4100:1`), close: vi.fn(async () => {}),
@@ -60,6 +62,79 @@ test("desktop activity distinguishes browser page reads from native reads of the
     await f.session.close();
     activity.dispose();
   }
+});
+
+test("a browser window reports locator, page input and window-space native routes separately", async () => {
+  const f = fixture();
+  const resources = new ComputerResources(async () => f.session, () => f.session.close());
+  try {
+    const ref = await f.ref();
+    expect((await f.session.attachBrowser(ref)).details.status).toBe("delivered");
+    const address = resources.address(`computer:window/${ref}`);
+    const path = address.source;
+    const run = (action: string, dispatch: Parameters<typeof computerAction>[4]) =>
+      computerAction(resources, path, action, () => address, dispatch);
+
+    await resources.read(address, ".", ["dom"]);
+    const locator = await run("click", at => resources.input(at, ".", clickPlan({ window: path, target: "getByText('Save')" })));
+    const point = await run("click", at => resources.input(at, ".", clickPlan({ window: path, x: 1, y: 1, space: "page" })));
+    const command = await run("reload", at => resources.browserAction(at, ".", { action: "reload" }));
+    expect(f.browser.page.mock.calls.filter(([op]) => op === "act").map(([, args]) => args)).toMatchObject([
+      { action: "click", target: { locator: expect.any(String) } }, { action: "timeline" }, { action: "reload" },
+    ]);
+
+    const png = (await sharp({ create: { width: 2, height: 2, channels: 3, background: "blue" } }).png().toBuffer()).toString("base64");
+    f.call.mockImplementation(async name => {
+      if (name === "list_windows") return { content: [], structuredContent: { windows: [window] } };
+      if (name === "get_window_state") return { content: [{ type: "image", mimeType: "image/png", data: png }], structuredContent: {
+        ...window, window_bounds: window.bounds, screenshot_width: 2, screenshot_height: 2,
+        snapshot_id: "native-overview", capture_id: "native-pixels", elements_complete: true, elements: [],
+      } };
+      if (name === "click") return { content: [], structuredContent: { route: "posted", delivery: { mode: "background" }, effect: "unverifiable" } };
+      throw Error(`Unexpected native call ${name}`);
+    });
+    const windowPoint = await run("click", at => resources.input(at, ".", clickPlan({ window: path, x: 1, y: 1, space: "window" })));
+    expect(f.call).toHaveBeenCalledWith("click", expect.objectContaining({ x: 1, y: 1, delivery_mode: "background" }), undefined);
+    expect(f.browser.page.mock.calls.filter(([op]) => op === "act")).toHaveLength(3);
+
+    for (const [result, operation, route, delivery] of [
+      [locator, "click", "browser_locator", "not_applicable"], [point, "timeline", "browser_input", "not_applicable"],
+      [command, "reload", "browser_command", "not_applicable"], [windowPoint, "click", "native_input", "background"],
+    ] as const) {
+      expect(result.script.outcome, result.summary).toBe("delivered");
+      expect(result.script.action_attempts).toEqual([{
+        step: 0, attempt: 0, operation, requested_route: route, observed_route: route, requested_delivery: delivery,
+        observed_delivery: delivery, outcome: "delivered", code: null,
+      }]);
+      expect(JSON.parse(result.summary.match(/^action_attempts: (.+)$/m)![1])).toEqual(result.script.action_attempts);
+      expect(result.script.application_effect).toBe("unverified");
+    }
+
+    f.browser.page.mockRejectedValueOnce(new WebError("Timeout", true));
+    const failed = await run("click", at => resources.input(at, ".", clickPlan({ window: path, target: "getByText('Save')" })));
+    expect(failed.script).toMatchObject({ outcome: "unknown", effect: "unknown", application_effect: "unverified",
+      action_attempts: [{ requested_route: "browser_locator", observed_route: "unknown", outcome: "unknown" }],
+    });
+    expect(f.browser.page.mock.calls.filter(([op]) => op === "act")).toHaveLength(4);
+  } finally { await f.session.close(); }
+});
+
+test("an unusable snapshot after browser dispatch does not claim that nothing was applied", async () => {
+  const f = fixture();
+  const resources = new ComputerResources(async () => f.session, () => f.session.close());
+  try {
+    const ref = await f.ref();
+    expect((await f.session.attachBrowser(ref)).details.status).toBe("delivered");
+    const address = resources.address(`computer:window/${ref}`);
+    // The worker completed the request but its page snapshot could not be decoded.
+    f.browser.page.mockResolvedValueOnce({ url: "data:", title: "", tabs: [], events: [], snapshot: null as unknown as string });
+    const receipt = await computerAction(resources, address.source, "reload", () => address,
+      at => resources.browserAction(at, ".", { action: "reload" }));
+    expect(receipt.script).toMatchObject({ outcome: "unknown", effect: "unknown", application_effect: "unverified",
+      action_attempts: [{ operation: "reload", requested_route: "browser_command", observed_route: "unknown", outcome: "unknown" }],
+    });
+    expect(f.browser.page).toHaveBeenCalledTimes(1);
+  } finally { await f.session.close(); }
 });
 
 test("Playwright activity stays source-associated without exposing text or inventing a desktop point", async () => {
