@@ -2503,7 +2503,8 @@ export class ComputerSession {
             const receipt = isolatedPointerUnconfirmed && state.code === undefined ? { ...state, code: "isolated_pointer_unconfirmed" } : state;
             const pointerNote = isolatedPointerUnconfirmed ? "Windows did not confirm pointer input in this isolated session. Read the window before retrying." : "";
             row.status = status; inFlight = false;
-            const capability = actionCapability(step.action, name, delivery_mode ?? "background", status, receipt);
+            const capability = actionCapability(step.action, name, delivery_mode ?? "background", status, receipt,
+              { platform: this.driver.platform, message: nativeMessage });
             row.action_capability = capability;
             if (status === "delivered") trace.completed++;
             const resolvedPoint = status === "delivered" && step.x !== undefined && step.action === "click" && observed.bounds
@@ -2533,8 +2534,10 @@ export class ComputerSession {
             const front = after && `The click closed this window; ${await this.windowName(after, signal)} of the same app is now in front.\n`;
             const returnedFocus = focusReturn(nativeMessage);
             const kept = returnedFocus?.note;
-            // An app can drop input that reaches its window in the background without any error.
-            const backgroundNote = status === "delivered" && !uia_only && (delivery_mode ?? "background") === "background" && capability.actual_delivery === "background"
+            // Endpoint changes cannot distinguish a valid stroke from a posted press and release.
+            const backgroundNote = capability.limitation === "posted_drag_motion_unverified"
+              ? "Windows posted the drag. Some apps receive the endpoints but ignore motion while the button is held. Verify the stroke or drop in the app before sending more input.\n"
+              : status === "delivered" && !uia_only && (delivery_mode ?? "background") === "background" && capability.actual_delivery === "background"
               && capability.route !== "accessibility" && !isSemanticAction(step.action) && !isPointerMove(step.action)
               ? "The window got this input in the background, which an app can ignore without an error: when the window shows no change, repeat the action with foreground: true.\n" : "";
             const result = this.result(status, stopped ? `The human stopped computer use with Escape. ${status === "refused" ? "Nothing was sent." : "Input stopped part way; observe before anything else once computer use is on again."} Do not retry or work around it; tell the human and wait until they turn it on again with /computer-mode.`
