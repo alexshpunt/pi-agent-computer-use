@@ -28,14 +28,12 @@
 
 ## Input
 
-- Input spends the window's native refs; its change list brings the new ones.
-- On native windows, a ref or locator goes through UI Automation in the background, without the human's pointer or focus. Browser pages take refs and locators through Playwright, also without them.
-- Act on every element through a ref or locator first: `computer_click`, `computer_select`, `computer_type` with a target, `computer_scroll` on an element. Use a point, keys or a drag only after three structured attempts on that element left the app unchanged, when the latest read has no element for the target, or for canvases, drawing and games.
-- Remember for the rest of the session which apps react to structured input and which do not. In an app where structured input left the app unchanged, use points and keys from the start.
-- Points, keys, text, drags, coordinate scrolls and timelines go to the target window in the background: the driver sends them to the window's handle, with modifiers held only in that window thread's key state, so the human's focus, pointer and keyboard stay as they are. An app can ignore such input without an error; when the change list shows no change, repeat the action once with `foreground: true`.
-- `foreground: true` takes the focus for that one action as real input and hands it back afterwards. Where the driver knows a window cannot take an action in the background (WPF and XAML pointer input, Blender, a key that opens a Win32 menu), it refuses before sending anything and the tool repeats the action with the focus taken by itself; the result says so. A refusal for an elevated window stays a refusal.
+- Use a dedicated command when it fits. For example, use `computer_select` with `menu: ["File", "Save As..."]` for an exposed native menu item, or `checked` with a checkbox target to set its state instead of toggling it with a click.
+- Otherwise use a fresh ref or unique locator that can perform this action. Native targets use UI Automation where supported; page targets use Playwright. Input spends the window's native refs: use the new ones from the change list or {read} again. Narrow ambiguous locators by role or container rather than guessing.
+- When no structured route can perform this action, use the point, key or gesture it needs. For example, drag a visually identified splitter by points if it has no usable target, but use a ref for the next exposed control in that window.
+- Native input defaults to the background where supported. For a known background refusal with no input sent, the tool can retry in the foreground and reports this. `foreground: true` requests real input for that action. An empty change list alone does not justify another attempt. A refusal for an elevated window stays a refusal.
 - `computer_hover` always uses the real pointer. On Windows, automatic foreground return requires supported read evidence covering every inserted event; unconfirmed input prevents that return. `computer_hover` and foreground coordinate scrolling do not automatically restore focus or move the pointer back. `computer_select` and menus run through UI Automation.
-- When a receipt reports unconfirmed input, observe the target before another action. Do not replay the input to obtain confirmation.
+- For unknown delivery, stop input and observe the target; never replay to obtain confirmation. A clean refusal rejected the request before dispatch or shows only refused attempts, with no earlier delivered or unknown step. Correct stale or ambiguous targets; never bypass a safety refusal with global input, another backend or a browser script. An independent check that establishes no effect may support choosing another route for this action, if safe.
 - Foreground input runs at once, even while the human uses the computer, and agents on the same desktop take turns for it. Background input into an agent's own window does not wait for other agents' foreground actions.
 - `human_stop`: the human pressed Escape three times. Send no more input, tell the user what you were doing, and wait until they turn computer use on again.
 
@@ -67,11 +65,13 @@ Native locators run over the UI Automation tree:
 
 ## Browser pages
 
-For a visual click on a page, {read} the browser window with `views: ["page-image"]`. It returns the page viewport without browser chrome, resized to at most 1280 pixels on the long edge. Use the returned id and a point from that PNG, measured from its top left:
+Use snapshot refs or unique locators for page controls, and `computer_browser` for commands such as navigation and tab switching. For a visual target that no locator can operate, such as a drawn button inside a canvas, {read} the browser window with `views: ["page-image"]`. The image shows the page viewport without browser chrome, resized to at most 1280 pixels on the long edge. Click using its id and a point measured from its top left:
 ```js
 computer_click({ window, space: `frame:${id}`, x: 640, y: 400 })
 ```
 Read a new image after a frame click, navigation, tab switch, scroll or resize. The click refuses if the frame is no longer current for that window or the point is outside the image. A frame id is not for locators, other tools, native window images or element crops. Regular page points still use viewport CSS pixels; for the browser toolbar use a window image and `space: "window"`.
+
+A frame click is only for that action; keep using locators for nearby DOM controls.
 
 - Keys go to the page, so browser shortcuts such as `alt+ArrowLeft` do not run there: use `computer_browser`, or `space: "window"`.
 - A popup does not become the active tab by itself: `computer_browser` `switch_tab`.
@@ -112,8 +112,10 @@ The computer action tools resolve to a receipt object, also when an action refus
 
 Action receipts contain:
 
-- `outcome` — `delivered` (not proof the app responded), `refused` (nothing was sent), `unknown` (may have reached the target: {read} again, never replay), `observed` or `closed`.
-- `effect` — `applied`, `not-applied` or `unknown`.
+- `outcome` — `delivered`, `refused` (check for earlier attempts or steps), `unknown` (may have reached the target: {read} again, never replay to check), `observed` or `closed`.
+- `action_attempts` — ordered dispatch evidence, when available. `step` distinguishes actions such as typing and pressing Enter; `attempt` distinguishes retries of the same step. `requested_route` is not proof of `observed_route`, which may be `unknown`. A refused UI Automation attempt may be followed by delivered native input for the same step, and an overall refusal may follow an earlier delivered step.
+- `effect` — dispatch result: `applied`, `not-applied` or `unknown`. An earlier delivered or unknown step prevents a `not-applied` result.
+- `application_effect` — `unverified`, even when `outcome` is `delivered`. Check the app separately.
 - `stage` — `validation` when the request was rejected before reaching the target, otherwise `target`.
 - `window`, `viewport`, `observation`, `sandbox` — the addresses the call used or issued.
 - `reason`, `code` — why a refused or unknown action ended.
