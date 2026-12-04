@@ -25,6 +25,24 @@ The projection applies only to that attempted action:
 
 Pre-dispatch validation failures have no native action capability receipt. Neither native delivery nor this projection proves that the app handled the input or repainted. Observe again. Never cache one successful action as permission or support for the whole app, auto-promote to foreground, or replay an uncertain prefix.
 
+## Ordered dispatch evidence
+
+Native input and Playwright page actions that reach a backend call include an ordered `action_attempts` array in Codemode. The model-facing receipt shows the same array on its `action_attempts:` line. The array is omitted when no action dispatch was attempted, such as a request rejected by validation. It records adapter calls, not internal steps of a Windows driver tool or Playwright action.
+
+| Field | Values |
+| --- | --- |
+| `step` | Zero-based action step. Enter after typing, for example, has a different step than the typing. |
+| `attempt` | Zero-based within the step. An index greater than zero is an adapter retry, not a separate step. |
+| `operation` | Backend operation, such as `semantic_action`, `click`, `press_key` or `timeline`. |
+| `requested_route`, `observed_route` | `native_uia`, `native_input`, `browser_locator`, `browser_command`, `browser_input` or `unknown`. |
+| `requested_delivery`, `observed_delivery` | `background`, `foreground`, `not_applicable` or `unknown`. |
+| `outcome` | `delivered`, `refused` or `unknown`, for this attempt only. |
+| `code` | Result code, if reported, or `null`. |
+
+For native actions, `requested_delivery` comes from the driver call; an operation that takes no delivery argument uses `not_applicable`. The observed route and mode come from the reply. A missing or unrecognized route or mode stays `unknown`, even when the request named it. A native input request can still be handled internally by UI Automation if the driver reports that route. For Playwright, a successful worker reply establishes the route selected by the operation: a locator action, a dedicated command such as navigation, or page input such as a point click or untargeted keypress. A failed worker reply does not establish an observed route. Playwright does not use native delivery modes. An action in a browser's `space: "window"` instead uses the native path.
+
+A refused UI Automation attempt can precede a delivered ordinary attempt for the same step. Conversely, an overall refusal can follow a delivered step: check the whole array before deciding what ran. Unknown outcomes never establish safe replay. `application_effect` remains `unverified`; observe the app independently. The older `action_capability` and sequence fields keep their meanings.
+
 ## Native basis and limits
 
 The public window state carries PID/HWND, screenshot/window bounds, snapshot tokens and UIA pattern names. Monitors come from [selected displays](selected-displays.md) and Task View desktops from [shell desktop membership](shell-desktop-membership.md); internal virtual-screen coordinate checks are not Windows virtual-desktop membership.
