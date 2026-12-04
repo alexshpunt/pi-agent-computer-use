@@ -134,6 +134,8 @@ export function actionOutcome(result: ToolResult, isError: boolean, describe?: D
   // The heading already names the window by its title; the status line adds only where it ran.
   const facts = [str(data.machine) ?? named.machine ?? machineOf(describe, windowAddress)].filter((f): f is string => !!f);
   const notes = problemNotes(state, data);
+  if (record(data.action_capability).limitation === "posted_drag_motion_unverified")
+    notes.push({ tone: "warning", text: "Posted drag: held motion unverified. Check the result in the app." });
   const rows: string[] = [];
   const details: [string, string][] = [];
   const stateRecord = record(data.state);
