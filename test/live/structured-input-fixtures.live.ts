@@ -7,7 +7,7 @@ import { clickPlan, dragPlan, selectPlan, typePlan } from "../../src/computer-to
 import { runnerFiles } from "../../src/runner.ts";
 import type { ComputerResult } from "../../src/session.ts";
 import { nativeLaunch, newRun, serveBrowser, verify, type NativeScenarioId, type ScenarioId } from "../fixtures/structured-input/fixture.mjs";
-import { at, connectLive, openWindow, text } from "./remote.ts";
+import { at, connectLive, text } from "./remote.ts";
 
 type Run = { id: ScenarioId; run: string; journal: string; window: string };
 
@@ -72,13 +72,33 @@ describe.runIf(process.env.LIVE_MACHINE === "local" && process.platform === "lin
 
   async function native(id: NativeScenarioId, use: (run: Run) => Promise<void>) {
     if (!sandbox || !guestRoot) throw new Error("No isolated guest, no native input.");
+    const source = sandbox, address = at(source);
+    if (address.kind !== "sandbox") throw new Error("The fixture requires a sandbox address.");
     const run = newRun();
     const name = `${run}.jsonl`;
     const launch = nativeLaunch(id, run, `${guestRoot}\\import\\fixture\\native.ps1`, `${guestRoot}\\export\\${name}`);
     const host = connection();
-    const window = await openWindow(host, sandbox, launch.path, launch.args, launch.title);
+    const opened = await host.insert(source, { action: "open", path: launch.path, args: launch.args });
+    const pid = opened.details.target?.pid ?? opened.details.state?.pid;
+    expect(typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0, text(opened)).toBe(true);
+    expect(opened.details.sandbox, text(opened)).toBe(address.ref);
     const journal = join(hostDir(), "journals", name);
     try {
+      let ref: string | undefined;
+      // PowerShell can initially return its console. Only discover the fixture window of the exact guest process we launched.
+      await expect.poll(async () => {
+        const listed = await host.search(source, launch.title);
+        const rows = listed.details.state?.windows;
+        const matching = (Array.isArray(rows) ? rows as Record<string, unknown>[] : [])
+          .filter(row => row.pid === pid && (row.name ?? row.title) === launch.title && typeof row.window_ref === "string");
+        if (matching.length > 1) throw Error("The launched fixture has more than one matching window.");
+        ref = matching[0]?.window_ref as string | undefined;
+        return ref;
+      }, { timeout: 35000 }).toBeDefined();
+      const window = computerSource("window", ref!);
+      const claim = await host.resources.claim(at(window), host.cwd, true);
+      mustDeliver(claim);
+      expect(claim.details.sandbox, text(claim)).toBe(address.ref);
       await use({ id, run, journal, window });
     } catch (error) {
       const fixtureError = await readFile(`${journal}.error`, "utf8").catch(() => undefined);
@@ -173,6 +193,33 @@ describe.runIf(process.env.LIVE_MACHINE === "local" && process.platform === "lin
       await check(run, "green to blue", "goal_met", { drawing: false, stroke: { start: "green", end: "blue", crossedMiddle: true } });
     });
     await native("canvas-gesture", run => check(run, "reset", "goal_not_met", { drawing: false, stroke: null }));
+  });
+
+  test("canvas: default and explicit foreground drags report dispatch separately from held motion", async () => {
+    for (const delivery of ["background", "foreground"] as const) {
+      await native("canvas-gesture", async run => {
+        const { window } = run;
+        await check(run, delivery + " start", "goal_not_met", { drawing: false, stroke: null });
+        const [from, to] = await points(window, "Stroke surface", [75 / 440, 0.5], [365 / 440, 0.5]);
+        const receipt = await action(window, dragPlan({ window, from, to, duration_ms: 800, ...(delivery === "foreground" ? { foreground: true } : {}) }));
+        console.log("drag receipt", delivery, JSON.stringify({ status: receipt.details.status, attempts: receipt.details.action_attempts,
+          capability: receipt.details.action_capability, state: receipt.details.state }));
+        mustDeliver(receipt);
+        expect(receipt.details.action_attempts).toMatchObject([{ requested_delivery: delivery, outcome: "delivered" }]);
+        const oracle = () => verify(run.id, run.run, run.journal);
+        await expect.poll(async () => (await oracle()).state, { timeout: 5000 }).toMatchObject({
+          drawing: false, stroke: { start: "green", end: "blue" },
+        });
+        const verdict = await oracle();
+        console.log("oracle", delivery + " completed", JSON.stringify(verdict));
+        if (delivery === "foreground") {
+          expect(receipt.details.action_attempts?.[0].observed_delivery).toBe("foreground");
+          expect(verdict.passed).toBe(true);
+        } else if (!verdict.passed) {
+          expect(receipt.details.action_capability?.limitation).toBe("posted_drag_motion_unverified");
+        }
+      });
+    }
   });
 
   test("browser form: only the right real form submission passes, with a new Edge profile on reset", async () => {

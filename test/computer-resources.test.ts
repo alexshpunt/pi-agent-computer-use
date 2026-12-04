@@ -2,15 +2,16 @@ import { expect, test, vi } from "vitest";
 import sharp from "sharp";
 import { computerSource } from "../src/computer-address.ts";
 import { ComputerResources, requireComputerAddress } from "../src/computer-resources.ts";
-import { clickPlan, pressPlan, scrollPlan, typePlan } from "../src/computer-tools.ts";
-import { computerEffect, presentComputerResult } from "../src/provider.ts";
+import { clickPlan, dragPlan, pressPlan, scrollPlan, typePlan } from "../src/computer-tools.ts";
+import { actionOutcome } from "../src/computer-renderers.ts";
+import { computerAction, computerEffect, presentComputerResult } from "../src/provider.ts";
 import { ComputerSession, type ComputerMode, type Content, type Driver, type DriverResult } from "../src/session.ts";
 
 const cwd = "/synthetic-computer-fixture";
 const address = requireComputerAddress;
 const inputNames = new Set(["type_text", "click", "press_key", "hotkey", "scroll", "scroll_at", "drag", "semantic_action"]);
 
-async function fixture() {
+async function fixture(platform?: Driver["platform"]) {
   let mode: ComputerMode = "yolo", lifetime: string | undefined = "native-life", serial = 0;
   let outcome: DriverResult | ((name: string, args: Record<string, unknown>) => DriverResult) = { content: [], structuredContent: { effect: "confirmed" } };
   let afterInput: (() => void) | undefined;
@@ -19,7 +20,7 @@ async function fixture() {
   const image: Content = { type: "image", mimeType: "image/png", data: raw.toString("base64") };
   const jpeg: Content = { type: "image", mimeType: "image/jpeg", data: (await sharp(raw).extract({ left: 80, top: 60, width: 40, height: 20 }).jpeg().toBuffer()).toString("base64") };
   const driver: Driver = {
-    identity: vi.fn(async () => lifetime), close: vi.fn(async () => {}),
+    platform, identity: vi.fn(async () => lifetime), close: vi.fn(async () => {}),
     call: vi.fn<Driver["call"]>(async (name, args) => {
       if (name === "list_windows") return { content: [], structuredContent: { windows: [{ pid: 42, window_id: 91 }] } };
       if (name === "get_window_state") return { content: [image], structuredContent: {
@@ -101,6 +102,43 @@ test.each(["refused", "unknown"] as const)("a native %s receipt consumes the pro
   const captured = f.captures().length;
   await expect(f.resources.perform(view.observation, cwd, command)).rejects.toThrow(/expired|no longer current/i);
   expect(f.inputs()).toHaveLength(1); expect(f.captures()).toHaveLength(captured);
+});
+
+const postedDrag = "Sent, effect not verified: Posted drag to pid 42 from window-pixel (96, 171) → (386, 171), screen (176, 261) → (466, 261) in 800ms / 20 steps.";
+
+test.each([
+  { label: "Windows posted drag with an ambiguous structured route", platform: "windows", foreground: false, route: "global_input",
+    mode: "unknown", message: postedDrag, warning: true, status: "delivered" },
+  { label: "Windows posted drag with a structured background receipt", platform: "windows", foreground: false, route: "posted",
+    mode: "background", message: "", warning: true, status: "delivered" },
+  { label: "Windows explicit foreground drag", platform: "windows", foreground: true, route: "global_input",
+    mode: "foreground", message: "Sent, effect not verified: Sent drag via SendInput on pid 42.", warning: false, status: "delivered" },
+  { label: "Windows background request without route evidence", platform: "windows", foreground: false, route: "global_input",
+    mode: "unknown", message: "", warning: false, status: "delivered" },
+  { label: "non-Windows drag", platform: "macos", foreground: false, route: "global_input",
+    mode: "unknown", message: postedDrag, warning: false, status: "delivered" },
+  { label: "partial Windows posted drag", platform: "windows", foreground: false, route: "posted",
+    mode: "background", message: postedDrag, warning: false, status: "unknown" },
+] as const)("$label reports dispatch separately from the stroke and never replays input", async ({ platform, foreground, route, mode, message, warning, status }) => {
+  const f = await fixture(platform);
+  await f.read();
+  f.setOutcome({ content: [{ type: "text", text: message }], structuredContent: {
+    summary: message, effect: status === "unknown" ? "partial" : "unverifiable", route, delivery: { mode },
+  } });
+  const window = f.window.source;
+  const plan = dragPlan({ window, from: { x: 96, y: 171 }, to: { x: 386, y: 171 }, duration_ms: 800, ...(foreground ? { foreground: true } : {}) });
+  const action = await computerAction(f.resources, window, "drag", () => f.window,
+    address => f.resources.input(address, cwd, plan));
+  expect(action.script).toMatchObject({ outcome: status, application_effect: "unverified",
+    action_attempts: [{ outcome: status, observed_route: route === "posted" ? "native_input" : "unknown",
+      requested_delivery: foreground ? "foreground" : "background", observed_delivery: mode }] });
+  expect(f.inputs()).toHaveLength(1);
+  expect(action.summary).not.toContain("repeat the action with foreground: true");
+  expect(action.script.text).toBe(action.summary);
+  expect(action.script.text.includes("while the button is held")).toBe(warning);
+
+  const view = actionOutcome({ details: { metadata: { semanticAction: action.data } } }, action.script.outcome === "unknown");
+  expect(view.notes?.some(note => note.text.includes("held motion unverified")) ?? false).toBe(warning);
 });
 
 test("cached observations reject acquisition options instead of pretending to apply them", async () => {
