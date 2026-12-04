@@ -3,6 +3,7 @@ import sharp from "sharp";
 import { computerSource } from "../src/computer-address.ts";
 import { ComputerResources, requireComputerAddress } from "../src/computer-resources.ts";
 import { clickPlan, pressPlan, scrollPlan, typePlan } from "../src/computer-tools.ts";
+import { computerEffect, presentComputerResult } from "../src/provider.ts";
 import { ComputerSession, type ComputerMode, type Content, type Driver, type DriverResult } from "../src/session.ts";
 
 const cwd = "/synthetic-computer-fixture";
@@ -271,6 +272,9 @@ test.each(["native-partial", "in-flight-cancel"] as const)("%s preserves the att
   // A cancelled sequence lets its current step finish and reports it; a native partial step stays unknown.
   expect(result.details.status).toBe(interruption === "native-partial" ? "unknown" : "refused");
   expect(result.details.state).toMatchObject({ sequence: { total: 2, attempted: 1, completed: interruption === "native-partial" ? 0 : 1, steps: [{ action: "type_text" }] } });
+  expect(result.details.action_attempts).toMatchObject([
+    { step: 0, attempt: 0, operation: "type_text", outcome: interruption === "native-partial" ? "unknown" : "delivered" },
+  ]);
   expect(f.inputs()).toHaveLength(1); expect(f.inputs()[0][1]).toMatchObject({ text: "first prefix" });
   const captured = f.captures().length;
   await expect(f.resources.perform(view.observation, cwd, command)).rejects.toThrow(/expired|no longer current/i);
@@ -300,7 +304,14 @@ test("a click on a ref goes through UI Automation only, and no pattern means inp
   view = await f.read();
   const posted = await f.resources.input(f.window, cwd, clickPlan({ window: f.window.source, target: view.hint! }));
   expect(posted.details.status).toBe("delivered");
+  expect(posted.details.action_attempts).toEqual([
+    { step: 0, attempt: 0, operation: "click", requested_route: "native_uia", observed_route: "unknown",
+      requested_delivery: "background", observed_delivery: "unknown", outcome: "refused", code: "background_unavailable" },
+    { step: 0, attempt: 1, operation: "click", requested_route: "native_input", observed_route: "unknown",
+      requested_delivery: "background", observed_delivery: "unknown", outcome: "delivered", code: null },
+  ]);
   expect(posted.content[0]).toEqual({ type: "text", text: "No UI Automation pattern of the target carried this click, so this call sent it as input to the window." });
+  expect(presentComputerResult(posted)).not.toContain("got this input in the background");
   const [refused, sent] = f.inputs().slice(1);
   expect(refused[1]).toMatchObject({ uia_only: true, delivery_mode: "background" });
   expect(sent[0]).toBe("click");
@@ -318,7 +329,7 @@ test("a window that refuses background input gets the action with the focus take
   expect(clicked.details.status).toBe("delivered");
   expect(clicked.content.slice(0, 2)).toEqual([
     { type: "text", text: "No UI Automation pattern of the target carried this click, so this call sent it as input to the window." },
-    { type: "text", text: "This window does not take this click in the background, so this call took the focus for it." }]);
+    { type: "text", text: "This window does not take this click in the background, so this call requested a foreground retry." }]);
   expect(f.inputs().map(([, args]) => [(args as { delivery_mode?: string }).delivery_mode, "uia_only" in (args as object)])).toEqual([
     ["background", true], ["background", false], ["foreground", false]]);
   // Keys too; the Enter after typed text follows the focus the text needed.
@@ -326,8 +337,26 @@ test("a window that refuses background input gets the action with the focus take
   const before = f.inputs().length;
   const typed = await f.resources.input(f.window, cwd, typePlan({ window: f.window.source, text: "hi", submit: true }));
   expect(typed.details.status).toBe("delivered");
+  expect(typed.details.action_attempts?.map(item => [item.step, item.attempt, item.operation, item.requested_delivery, item.outcome])).toEqual([
+    [0, 0, "type_text", "background", "refused"], [0, 1, "type_text", "foreground", "delivered"], [1, 0, "press_key", "foreground", "delivered"],
+  ]);
   expect(f.inputs().slice(before).map(([name, args]) => [name, (args as { delivery_mode?: string }).delivery_mode])).toEqual([
     ["type_text", "background"], ["type_text", "foreground"], ["press_key", "foreground"]]);
+});
+
+test("a refused submit does not erase the delivered text or claim that nothing was applied", async () => {
+  const f = await fixture();
+  f.setOutcome(name => name === "press_key" ? { isError: true, content: [], structuredContent: { effect: "refused", code: "background_uipi_blocked" } }
+    : { content: [], structuredContent: { route: "posted", delivery: { mode: "background" }, effect: "unverifiable" } });
+  await f.read();
+  const result = await f.resources.input(f.window, cwd, typePlan({ window: f.window.source, text: "hi", submit: true }));
+  expect(result.details.status).toBe("refused");
+  expect(result.details.action_attempts).toMatchObject([
+    { step: 0, attempt: 0, operation: "type_text", observed_route: "native_input", observed_delivery: "background", outcome: "delivered" },
+    { step: 1, attempt: 0, operation: "press_key", observed_route: "unknown", observed_delivery: "unknown", outcome: "refused" },
+  ]);
+  expect(computerEffect(result)).toBe("unknown");
+  expect(f.inputs().map(([name]) => name)).toEqual(["type_text", "press_key"]);
 });
 
 test("a refusal for an elevated window is the answer: taking the focus does not pass Windows' integrity barrier", async () => {
@@ -359,6 +388,8 @@ test("triple clicks and right or middle double clicks reach a native window as c
 test("points and keys go to the window in the background; foreground: true takes the focus for that action", async () => {
   const f = await fixture();
   (f.driver as Driver & { coordinateScroll: boolean }).coordinateScroll = true;
+  f.setOutcome((name, args) => ({ content: [], structuredContent: { effect: "confirmed",
+    ...(name === "click" ? { route: "posted", delivery: { mode: args.delivery_mode } } : {}) } }));
   await f.read();
   const clicked = await f.resources.input(f.window, cwd, clickPlan({ window: f.window.source, x: 100, y: 70 }));
   expect(clicked.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("repeat the action with foreground: true") });
