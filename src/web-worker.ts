@@ -561,6 +561,17 @@ async function play(page: Page, events: WebTimelineEvent[], timeout: number): Pr
   }
 }
 
+function throwPageActionUncertain(error: unknown): never {
+  const failure = new Error(error instanceof Error ? error.message : String(error));
+  failure.name = "ActionOutcomeUnknown";
+  throw failure;
+}
+
+function snapshotAfterAction(evaluation?: WebEvaluation) {
+  // Snapshot failure cannot confirm refusal after an action has already run.
+  return snapshot({}, evaluation).catch(throwPageActionUncertain);
+}
+
 async function act(action: WebAction & { frameId?: string }) {
   if (action.frameId !== undefined) return clickPageFrame(action);
   // Arbitrary page code and other input can change what a previous image shows.
@@ -569,23 +580,23 @@ async function act(action: WebAction & { frameId?: string }) {
   switch (action.action) {
     case "new_tab": {
       creating = true;
-      const page = await context!.newPage().finally(() => { creating = false; });
+      const page = await context!.newPage().catch(throwPageActionUncertain).finally(() => { creating = false; });
       active = adopt(page);
       note(`${active.id}: new tab opened and made active`);
-      if (action.url) await page.goto(action.url, { waitUntil: "domcontentloaded", timeout });
-      return snapshot({});
+      if (action.url) await page.goto(action.url, { waitUntil: "domcontentloaded", timeout }).catch(throwPageActionUncertain);
+      return snapshotAfterAction();
     }
     case "switch_tab": {
       const tab = byId(action.tab!);
       active = tab;
-      await tab.page.bringToFront();
-      return snapshot({});
+      await tab.page.bringToFront().catch(throwPageActionUncertain);
+      return snapshotAfterAction();
     }
     case "close_tab": {
       const tab = action.tab ? byId(action.tab) : current();
       if (tabs.length === 1) throw new Error("This is the last tab; closing it would close the browser. Close the computer session instead. Nothing was sent.");
-      await tab.page.close();
-      return snapshot({});
+      await tab.page.close().catch(throwPageActionUncertain);
+      return snapshotAfterAction();
     }
     case "wait_download": {
       const record = downloadOf(action.download);
@@ -594,14 +605,14 @@ async function act(action: WebAction & { frameId?: string }) {
       // Waiting has no side effect: an unfinished download is reported in the snapshot, not as an uncertain action.
       if (await Promise.race([record.done, late]) === "late") note(`${record.info.id}: still ${record.info.state} after ${timeout} ms`);
       clearTimeout(timer);
-      return snapshot({});
+      return snapshotAfterAction();
     }
     case "cancel_download": {
       const record = downloadOf(action.download);
       if (record.info.state !== "in_progress") throw new Error(`Download ${record.info.id} is already ${record.info.state}. Nothing was sent.`);
-      await record.download.cancel();
-      await record.done;
-      return snapshot({});
+      await record.download.cancel().catch(throwPageActionUncertain);
+      await record.done.catch(throwPageActionUncertain);
+      return snapshotAfterAction();
     }
     case "evaluate": {
       const tab = current(), page = idle(tab);
@@ -632,15 +643,15 @@ async function act(action: WebAction & { frameId?: string }) {
         // Keep the page's own error line, without Playwright's call prefix and its internal stack frames.
         evaluation = { error: short(failure.message.split("\n")[0].replace(/^\w+\.evaluate: /, ""), 2000) };
       } finally { clearTimeout(timer); }
-      return snapshot({}, evaluation);
+      return snapshotAfterAction(evaluation);
     }
     case "dialog": {
       const tab = current(), dialog = tab.dialog;
       if (!dialog) throw new Error(`No dialog is open in ${tab.id}. Nothing was sent.`);
       tab.dialog = undefined;
-      await (action.accept ? dialog.accept(action.text) : dialog.dismiss());
+      await (action.accept ? dialog.accept(action.text) : dialog.dismiss()).catch(throwPageActionUncertain);
       note(`${tab.id}: ${dialog.type()} dialog ${action.accept ? "accepted" : "dismissed"}`);
-      return snapshot({});
+      return snapshotAfterAction();
     }
   }
   const tab = current(), page = idle(tab);
@@ -678,8 +689,11 @@ async function act(action: WebAction & { frameId?: string }) {
       }
     }
   };
-  if (await untilDialog(tab, run()) === "dialog") note(`${tab.id}: ${action.action} is waiting for the dialog; it may finish after the dialog is handled`);
-  return snapshot({});
+  const operation = untilDialog(tab, run());
+  // Playwright may fail after dispatch, for example on a later timeline event or a failed check postcondition.
+  const completion = await (action.action === "wait" || action.action === "wait_load" ? operation : operation.catch(throwPageActionUncertain));
+  if (completion === "dialog") note(`${tab.id}: ${action.action} is waiting for the dialog; it may finish after the dialog is handled`);
+  return snapshotAfterAction();
 }
 
 /** Sample conditions once in the active tab. Reads only: no input, no waiting for actionability. */
@@ -830,7 +844,7 @@ async function clickPageFrame(action: WebAction & { frameId?: string }) {
       note(`${tab.id}: click is waiting for the dialog; it may finish after the dialog is handled`);
     return await snapshot({});
   } catch (error) {
-    throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { name: "ActionOutcomeUnknown" });
+    throwPageActionUncertain(error);
   }
 }
 

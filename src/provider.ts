@@ -69,6 +69,7 @@ export function presentComputerResult(result: ComputerResult, full = false): str
   // Every routed receipt names the machine (and sandbox) it ran on.
   const lines = [`Computer ${d.status} (${d.mode})${d.machine ? ` on ${d.machine}${d.sandbox ? `, sandbox ${d.sandbox}` : ""}` : ""}`];
   if (d.window_ref) lines.push(`Window: ${computerSource("window", d.window_ref)}`);
+  if (d.action_attempts?.length) lines.push(`action_attempts: ${JSON.stringify(d.action_attempts)}`);
   if (d.viewport) lines.push(`Viewport: ${d.viewport.source}; points on it are pixels of its ${d.viewport.image.width}x${d.viewport.image.height} image`);
   if (d.window_state_id && d.status === "observed") {
     const sample = d.window_state_kind === "management" ? record(state.state) : state;
@@ -299,8 +300,9 @@ function fittingLines(lines: readonly string[], budget: number): string[] {
 export function computerEffect(result: ComputerResult): "applied" | "not-applied" | "unknown" {
   if (!result.isError && ["delivered", "observed", "closed"].includes(result.details.status)) return "applied";
   const sequence = record(result.details.state?.sequence);
-  const delivered = typeof sequence.completed === "number" && sequence.completed > 0;
-  return result.details.status === "refused" && !delivered ? "not-applied" : "unknown";
+  const mayHaveDispatched = result.details.action_attempts?.some(row => row.outcome !== "refused") ||
+    (typeof sequence.completed === "number" && sequence.completed > 0);
+  return result.details.status === "refused" && !mayHaveDispatched ? "not-applied" : "unknown";
 }
 
 /**
@@ -308,7 +310,7 @@ export function computerEffect(result: ComputerResult): "applied" | "not-applied
  * shape, so scripts branch on `outcome` instead of catching errors. Delivery never verifies application state.
  */
 export interface ComputerReceipt {
-  /** `refused` sent nothing; `unknown` may have reached the target, so never replay it blindly. */
+  /** `refused` stopped the request; earlier steps may have run. Never replay `unknown` blindly. */
   outcome: "delivered" | "refused" | "unknown" | "observed" | "closed";
   /** Input effect: `not-applied` only when nothing was delivered, including no earlier sequence step. */
   effect: "applied" | "not-applied" | "unknown";
@@ -338,6 +340,8 @@ export interface ComputerReceipt {
   /** Verdict of a wait_for/verify command, with one entry per requested condition. */
   verification?: { verdict: "satisfied" | "unsatisfied" | "unknown"; timed_out: boolean; samples: number; elapsed_ms: number; reason?: string;
     conditions: { index: number; verdict: "satisfied" | "unsatisfied" | "unknown"; observed?: string | null; reason?: string }[] };
+  /** Ordered input and page-action dispatch evidence. Omitted when none was attempted. */
+  action_attempts?: ComputerResult["details"]["action_attempts"];
   /** Per-step results of a native sequence. */
   steps?: { index: number; action: unknown; status: unknown; verdict?: string; reason?: string }[];
   /** Compact change list from the action's input observation to `observation`. */
@@ -377,6 +381,7 @@ export function computerReceipt(source: string, action: string | null, outcome: 
     ...(d.dom?.evaluation ? { evaluation: d.dom.evaluation } : {}),
     ...(d.verification ? { verification: { verdict: d.verification.verdict, timed_out: d.verification.timed_out, samples: d.verification.samples,
       elapsed_ms: d.verification.elapsed_ms, ...(d.verification.reason ? { reason: d.verification.reason } : {}), conditions: d.verification.conditions } } : {}),
+    ...(d.action_attempts?.length ? { action_attempts: d.action_attempts } : {}),
     ...(Array.isArray(sequence.steps) ? { steps: (sequence.steps as Record<string, unknown>[]).map(step => ({ index: step.index as number, action: step.action, status: step.status })) } : {}),
     ...(d.successor?.diff ? { changes: d.successor.diff } : {}),
     text: outcome.text,
