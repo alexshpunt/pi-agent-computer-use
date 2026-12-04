@@ -33,6 +33,15 @@ export function machineGuide(source: string): string[] {
 }
 /** A rejected request whose validation completed before native dispatch. */
 export class ComputerRequestError extends Error {}
+
+function afterDispatchError(result: ComputerResult, error: unknown): ComputerResult {
+  const attempts = result.details.action_attempts;
+  if (!attempts?.length) throw error;
+  const validation = error instanceof ComputerRequestError;
+  return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true,
+    details: { status: validation ? "refused" : "unknown", mode: result.details.mode, window_ref: result.details.window_ref,
+      state: { code: validation ? "COMPUTER_INVALID_REQUEST" : "COMPUTER_UNKNOWN" }, action_attempts: attempts } };
+}
 /** Every screen zone of the machine's shared sandbox is taken; nothing of this agent stayed in the sandbox. */
 export class SandboxFullError extends Error {
   constructor(readonly agents: number) {
@@ -1212,8 +1221,14 @@ export class ComputerResources {
     if (follow && result.details.status === "delivered") {
       // Keys that follow input which needed the focus need it too.
       if (result.details.action_capability?.requested_delivery === "foreground") follow = { ...follow, foreground: true };
-      const next = await this.inputStep(window, session, follow, cwd, signal, viewport);
-      result = { ...next, content: [...result.content, ...next.content] };
+      const prior = result.details.action_attempts ?? [];
+      try {
+        const next = await this.inputStep(window, session, follow, cwd, signal, viewport);
+        const offset = (prior.at(-1)?.step ?? 0) + 1;
+        const attempts = [...prior, ...(next.details.action_attempts ?? []).map(row => ({ ...row, step: row.step + offset }))];
+        result = { ...next, content: [...result.content, ...next.content],
+          details: { ...next.details, ...(attempts.length ? { action_attempts: attempts } : {}) } };
+      } catch (error) { result = afterDispatchError(result, error); }
     }
     return this.stamp(place, ComputerResources.watched(result, session.markWatches(window, plan.label, started, performance.now())));
   }
@@ -1379,12 +1394,20 @@ export class ComputerResources {
     if (!structural && !background || result.details.status !== "refused" || capability?.background !== "unavailable" || capability.code === "background_uipi_blocked") return result;
     // A ref acted on a capture without the viewport's pixels; its retry point is in the window's latest image.
     // The structural retry goes to the window in the background and can take the foreground from there.
-    const again = await this.nativeStep(window, session, structural ? { ...retry(), real: true } : { ...retry(), foreground: true }, cwd, signal, box ? viewport : undefined);
+    let again: ComputerResult;
+    try {
+      again = await this.nativeStep(window, session, structural ? { ...retry(), real: true } : { ...retry(), foreground: true }, cwd, signal, box ? viewport : undefined);
+    } catch (error) { return afterDispatchError(result, error); }
+    const prior = result.details.action_attempts ?? [];
+    const offset = (prior.at(-1)?.attempt ?? 0) + 1;
+    const attempts = [...prior, ...(again.details.action_attempts ?? []).map(row => ({ ...row, attempt: row.attempt + offset }))];
     const delivered = again.details.status === "delivered";
+    const deliveredForeground = delivered && again.details.action_capability?.actual_delivery === "foreground";
     const note = structural ? `No UI Automation pattern of the target carried this ${plan.label}, so this call ${delivered ? "sent" : "attempted"} it as input to the window.`
-      : `This window does not take this ${plan.label} in the background${capability.code === "background_occluded" ? " while another window covers the point" : ""}, so this call ${delivered ? "took" : "tried to take"} the focus for it.`;
+      : `This window does not take this ${plan.label} in the background${capability.code === "background_occluded" ? " while another window covers the point" : ""}, so this call ${deliveredForeground ? "took the focus for it" : "requested a foreground retry"}.`;
     return { ...again, content: [{ type: "text", text: note }, ...again.content],
-      ...(viewport ? { details: { ...again.details, viewport: again.details.viewport ?? result.details.viewport } } : {}) };
+      details: { ...again.details, ...(attempts.length ? { action_attempts: attempts } : {}),
+        ...(viewport ? { viewport: again.details.viewport ?? result.details.viewport } : {}) } };
   }
 
   /** The element of a ref in the window's current observation. */
@@ -1502,7 +1525,7 @@ export class ComputerResources {
     }
     const result = await this.act(address, snapshot, value, cwd, signal);
     if (!follow || !window) return result;
-    return this.followUp(window, snapshot, result, follow, cwd, signal);
+    return this.followUp(window, snapshot, result, follow, cwd, signal).catch(error => afterDispatchError(result, error));
   }
 
   /** Dispatch one action against its observation: Playwright for DOM observations, CUA otherwise. */
@@ -1713,16 +1736,19 @@ export class ComputerResources {
     const box = element.bounds.window_image;
     if (follow) follow = await this.withFrame({ ...follow, ...(box ? { focus: { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) } } : {}) },
       window, observation.details.observation_id, cwd);
-    const finish = (result: ComputerResult) => follow ? this.followUp(window, before, result, follow, cwd, signal) : Promise.resolve(result);
+    const finish = (result: ComputerResult) => follow
+      ? this.followUp(window, before, result, follow, cwd, signal).catch(error => afterDispatchError(result, error)) : Promise.resolve(result);
     this.retire(observation.details.observation_id!);
     const result = await session.act(nativeCommand as Action, signal);
     const prefix = { type: "text" as const, text: `Target ${describe} resolved to ${named}.` };
     if ((action !== "check" && action !== "uncheck") || result.details.status !== "delivered") return finish({ ...result, content: [prefix, ...result.content] });
     // Like Playwright's check(): confirm the new state, and say so when the app did not change it.
-    const after = await this.resolveNative(window, session, selector, { timeout_ms: 2_000, enabled: false, stable: false, describe }, signal);
-    const state = "element" in after ? checkedState(after.element) : null;
-    return finish(state === (action === "check") ? { ...result, content: [prefix, ...result.content, { type: "text", text: `It is now ${action}ed.` }] }
-      : done("unknown", `${prefix.text} The click was delivered, but the element is ${state === null ? "no longer readable" : state === "mixed" ? "mixed" : state ? "checked" : "unchecked"} afterwards. Read the window before deciding; do not replay blindly.`));
+    const after = await this.resolveNative(window, session, selector, { timeout_ms: 2_000, enabled: false, stable: false, describe }, signal)
+      .catch(() => undefined);
+    const state = after && "element" in after ? checkedState(after.element) : null;
+    if (state === (action === "check")) return finish({ ...result, content: [prefix, ...result.content, { type: "text", text: `It is now ${action}ed.` }] });
+    const unknown = done("unknown", `${prefix.text} The click was delivered, but the element is ${state === null ? "no longer readable" : state === "mixed" ? "mixed" : state ? "checked" : "unchecked"} afterwards. Read the window before deciding; do not replay blindly.`);
+    return finish({ ...unknown, details: { ...unknown.details, action_attempts: result.details.action_attempts } });
   }
 
 }

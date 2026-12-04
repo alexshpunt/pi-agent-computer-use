@@ -1,6 +1,7 @@
 import type { JsonValue } from "@earendil-works/pi-ai";
 import { Type, type Static } from "typebox";
 import { StringEnum } from "./string-enum.ts";
+import { actionDeliveryModes, actionOutcomes, actionRoutes } from "./action-attempt.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { ComputerRequestError, LOCAL_MACHINE, refKind, type ComputerResources, type InputPlan, type InputPoint } from "./computer-resources.ts";
 import type { ComputerAddress } from "./computer-address.ts";
@@ -19,7 +20,14 @@ export function computerNamespace() {
   return { name: "computer", description: "Read and operate Windows app windows, displays and browser pages through computer: addresses" };
 }
 /** Codemode scripts receive the receipt object for every outcome, so they branch on outcome without try/catch. */
-export const receiptSchema = Type.Object({ outcome: Type.String(), effect: Type.String() }, { additionalProperties: true });
+export const receiptSchema = Type.Object({ outcome: Type.String(), effect: Type.String(),
+  action_attempts: Type.Optional(Type.Array(Type.Object({
+    step: Type.Integer({ minimum: 0 }), attempt: Type.Integer({ minimum: 0 }), operation: Type.String(),
+    requested_route: StringEnum(actionRoutes), observed_route: StringEnum(actionRoutes),
+    requested_delivery: StringEnum(actionDeliveryModes), observed_delivery: StringEnum(actionDeliveryModes),
+    outcome: StringEnum(actionOutcomes), code: Type.Union([Type.String(), Type.Null()]),
+  }))),
+}, { additionalProperties: true });
 
 /** A tool result of one computer action: its summary and images for the model, its receipt for scripts. */
 export function actionResult(action: Action) {
