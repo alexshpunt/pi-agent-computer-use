@@ -53,3 +53,5 @@ The worker falls back to Chrome's own screenshot, which can flash, when the deri
 ## Runtime qualification
 
 Use the exact source and file hashes in [the runtime pins](bundled-runtime.md). Before shipping a native visual runtime, check a real Windows desktop for focus and hit testing, capture exclusion, source changes, multi-monitor geometry, concurrent sessions, reduced motion, cancellation and cleanup. Measure input latency independently of animation and bound idle/active resource use. Keep private desktop recordings in ignored local artifacts.
+
+The [persistent desktop activity proposal](persistent-desktop-activity.md) maps the current renderer and specifies persistent, interactive cursors and cards.
