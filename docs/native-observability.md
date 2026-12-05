@@ -28,7 +28,7 @@ On the interactive Windows desktop, a driver advertising `agent_desktop_activity
 
 The first eligible native desktop operation starts activity without `computer_session begin`. An explicit begin can supply or update the intent. The cursor carries the Pi session's name, or the project folder's name while the session has none. Before the first confirmed pointer action, it follows the centre of the last window the agent opened or read live. If that window is minimized, closed or otherwise no longer valid, the cursor keeps its last verified point within the available work area. A delivered click, drag or coordinate scroll moves it to the exact confirmed native point while that display is available. The cursor stays above ordinary and topmost application windows without taking focus. It does not appear on the UAC or lock-screen desktop. Refused or unknown input leaves it in place. Browser-page actions, guest-desktop actions and cached observations do not keep it alive.
 
-After two minutes without eligible activity the cursor fades and shows “inactive”. It disappears at ten minutes, at `computer_session end` or when Pi's driver connection closes. Other agents' cursors remain during renderer handoff. Restart older driver peers on the same desktop when upgrading; an older elected renderer still draws the older HUD.
+After two minutes without eligible activity the cursor fades and shows “inactive”. It disappears at ten minutes, at `computer_session end` or when Pi's driver connection closes. Other agents' cursors return when the next renderer takes over. Restart older driver peers on the same desktop when upgrading; an older elected renderer still draws the older HUD.
 
 ### Transient cards
 

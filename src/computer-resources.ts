@@ -781,13 +781,15 @@ export class ComputerResources {
     const route = view.kind === "page-image" || view.kind === "dom" || this.isDomObservation(address) ||
       (address.kind === "window" && view.kind === "element" && (view.operation === "crop" || view.operation === "highlight"))
       ? "page" : "native";
-    if (route === "native" && (address.kind === "display" || (address.kind === "machine" && address.part === "displays")))
+    const windowRead = route === "native" && (address.kind === "window" && (view.kind === "overview" || view.kind === "state")
+      || address.kind === "viewport" && view.kind === "overview");
+    const displayRead = route === "native" && this.getMode() === "yolo" && !view.ocr &&
+      (address.kind === "display" && view.kind === "overview" && Object.keys(view.capture).every(key => key === "maxLongEdge" || key === "scale") ||
+        address.kind === "machine" && address.part === "displays" && !views?.length);
+    if (displayRead && (address.kind === "display" || address.kind === "machine"))
       await this.machineSession(cwd, address.kind === "display" ? address.machine : address.ref, signal);
-    const eligible = route === "native" && (address.kind === "display" || address.kind === "viewport"
-      || (address.kind === "window" && view.kind === "overview"));
     return this.activity(address, this.place(address), "read", signal, () => this.look(address, cwd, views, view, signal), route, true,
-      { eligible, connect: address.kind === "display" && view.kind === "overview" &&
-        Object.keys(view.capture).every(key => key === "maxLongEdge" || key === "scale"), anchor: eligible && address.kind === "window" });
+      { eligible: windowRead || displayRead, connect: displayRead, anchor: windowRead });
   }
   /** Capture frames of a window or display over time for computer_record; the sequence address then takes frame Reads. */
   sequence(address: ComputerAddress, cwd: string, views: readonly string[], signal?: AbortSignal): Promise<ComputerResult | undefined> {
