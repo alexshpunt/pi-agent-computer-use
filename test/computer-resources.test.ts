@@ -61,7 +61,7 @@ async function fixture(platform?: Driver["platform"]) {
     setBounds(value: typeof liveBounds) { liveBounds = value; } };
 }
 
-test("first desktop discovery begins the row and only a fresh native window Read supplies its anchor", async () => {
+test("desktop discovery starts activity and only native Read or Open supplies a window anchor", async () => {
   const f = await fixture("windows");
   const marker = "PiComputerUse.0123456789abcdef0123456789abcdef:42:1";
   f.setLifetime(marker);
@@ -69,7 +69,7 @@ test("first desktop discovery begins the row and only a fresh native window Read
   const messages: DesktopActivityMessage[] = [];
   f.driver.desktopActivity = publisher;
   f.driver.connectDesktopActivity = async () => {
-    publisher.attach({ persistent: true, async send(message) { messages.push(message); return true; } });
+    if (!publisher.persistent) publisher.attach({ persistent: true, async send(message) { messages.push(message); return true; } });
     return true;
   };
   try {
@@ -91,6 +91,27 @@ test("first desktop discovery begins the row and only a fresh native window Read
     expect((await f.resources.read(cached, cwd, ["ui"]))?.details.status).toBe("observed");
     expect(messages.at(-1)).toBe(observed);
     expect(f.captures()).toHaveLength(1);
+
+    const native = vi.mocked(f.driver.call);
+    const original = native.getMockImplementation()!;
+    let launched = false;
+    native.mockImplementation(async (name, args, signal) => {
+      if (name === "launch_app") {
+        launched = true;
+        return { content: [], structuredContent: { pid: 42 } };
+      }
+      if (name === "list_windows" && launched)
+        return { content: [], structuredContent: { windows: [{ pid: 42, window_id: 91 }, { pid: 42, window_id: 92 }] } };
+      const result = await original(name, args, signal);
+      return name === "get_window_state" && args.window_id === 92
+        ? { ...result, structuredContent: { ...result.structuredContent, window_id: 92 } } : result;
+    });
+    const launch = await f.resources.perform(address("computer:machine/local"), cwd,
+      JSON.stringify({ action: "open", path: "C:\\Fixture\\Owned.exe", args: [] }));
+    expect(launch.details.status).toBe("observed");
+    expect(messages.at(-1)).toEqual({ operation: "status_update", generation: 1, sequence: 3, name: "Scratch",
+      pi_pid: process.pid, window: { window_id: 92, pid: 42, identity: marker } });
+    expect(f.captures()).toHaveLength(2);
   } finally { publisher.dispose(); }
 });
 
