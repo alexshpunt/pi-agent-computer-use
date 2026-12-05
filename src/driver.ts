@@ -341,7 +341,8 @@ export class McpDriver implements Driver {
         const richStatus = persistent && operations.includes("clear_status") && "window_caption" in properties && "last_action" in properties;
         const presentationProperties = tools.find(tool => tool.name === "present_agent_activity")?.inputSchema.properties ?? {};
         const sharedCards = persistent && "desktop_generation" in presentationProperties && "desktop_sequence" in presentationProperties;
-        const connection: ActivityConnection = { persistent, richStatus, sharedCards, send: async (message, timeout) => {
+        const cardPreviews = sharedCards && richStatus && operations.includes("preview_update") && "preview" in properties;
+        const connection: ActivityConnection = { persistent, richStatus, sharedCards, cardPreviews, send: async (message, timeout) => {
           if (this.client !== client) return false;
           const result = CallToolResultSchema.parse(await client.callTool({ name: "agent_desktop_activity", arguments: { ...message } }, undefined, { timeout }));
           return !result.isError && result.structuredContent?.status !== "ignored";

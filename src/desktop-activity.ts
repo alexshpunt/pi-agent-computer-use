@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { HumanStop } from "./human-stop.ts";
+import { encodePreview, type ActivityPreview } from "./desktop-activity-preview.ts";
 import type { VisualOptions, VisualSettings } from "./native-visuals.ts";
 
 export type ActivityKind = "read" | "wait" | "click" | "drag" | "scroll" | "move_pointer" | "type" | "key" |
@@ -26,12 +27,14 @@ export type DesktopActivityMessage =
   | { operation: "action_end"; id: number; outcome: ActionEnd }
   | ({ operation: "status_update"; generation: number; sequence: number; name: string; pi_pid: number;
       intent?: string; window?: DesktopWindow } & StatusSample)
-  | { operation: "clear_status"; generation: number; sequence: number };
+  | { operation: "clear_status"; generation: number; sequence: number }
+  | { operation: "preview_update"; generation: number; sequence: number; preview?: ActivityPreview };
 export type DesktopActivityStatus = "begun" | "active" | "ended" | "inactive" | "unsupported" | "unavailable";
 export interface ActivityConnection {
   readonly persistent?: boolean;
   readonly richStatus?: boolean;
   readonly sharedCards?: boolean;
+  readonly cardPreviews?: boolean;
   send(message: DesktopActivityMessage, timeout: number): Promise<boolean>;
 }
 interface State {
@@ -41,9 +44,12 @@ interface State {
   generation: number;
   sequence: number;
   lastResult: number;
+  lastImage: number;
   beginning?: Promise<DesktopActivityStatus>;
   ending?: Promise<DesktopActivityStatus>;
 }
+type PreviewSample = { target: DesktopWindow; image: Parameters<typeof encodePreview>[0] };
+type PreviewJob = { state: State; generation: number; sequence: number; sample: PreviewSample };
 const context = new AsyncLocalStorage<{ state: State; generation: number; epoch: number; id: number; finished(): boolean }>();
 const ACTION_MS = 100;
 const SESSION_MS = 500;
@@ -64,16 +70,32 @@ export class DesktopActivity {
   private state?: State;
   private next = 0;
   private epoch = 0;
+  private previewEpoch = 0;
+  private previewEnabled: boolean;
+  private pendingPreview?: PreviewJob;
+  private encoding = false;
   private readonly unsubscribe: () => void;
 
   constructor(private readonly settings: VisualSettings, private readonly label: () => string | undefined,
     private readonly humanStop?: HumanStop) {
+    const showPreview = (options: VisualOptions) =>
+      options.activity_cursors && options.observations && options.previews && options.preset === "full";
+    this.previewEnabled = showPreview(settings.current());
     const preferences = settings.subscribe(options => {
+      const enabled = showPreview(options);
       const state = this.state;
+      if (enabled !== this.previewEnabled) {
+        this.previewEnabled = enabled;
+        ++this.previewEpoch;
+        this.pendingPreview = undefined;
+        if (!enabled && state) this.clearPreview(state);
+      }
       if (state?.configuration) void this.configure(state, options);
     });
     const revoke = settings.onClear(() => {
       ++this.epoch;
+      ++this.previewEpoch;
+      this.pendingPreview = undefined;
       const state = this.state;
       if (state?.connection.richStatus && state.phase === "active")
         void this.send(state, { operation: "clear_status", generation: state.generation, sequence: ++state.sequence }, ACTION_MS);
@@ -97,9 +119,52 @@ export class DesktopActivity {
     return { connection: state.connection, generation: state.generation, sequence: state.sequence, epoch: this.epoch, admitted };
   }
 
-  attach(connection: ActivityConnection): void { this.state = { connection, phase: "inactive", generation: 0, sequence: 0, lastResult: 0 }; }
-  detach(connection: ActivityConnection): void { if (this.state?.connection === connection) this.state = undefined; }
-  dispose(): void { this.state = undefined; this.unsubscribe(); }
+  attach(connection: ActivityConnection): void {
+    this.pendingPreview = undefined;
+    this.state = { connection, phase: "inactive", generation: 0, sequence: 0, lastResult: 0, lastImage: 0 };
+  }
+  detach(connection: ActivityConnection): void {
+    if (this.state?.connection === connection) { this.state = undefined; this.pendingPreview = undefined; }
+  }
+  dispose(): void { this.state = undefined; this.pendingPreview = undefined; this.unsubscribe(); }
+
+  private clearPreview(state: State): void {
+    if (state.connection.cardPreviews && state.phase === "active")
+      void this.send(state, { operation: "preview_update", generation: state.generation, sequence: ++state.sequence }, SESSION_MS);
+  }
+
+  private samplePreview(state: State, generation: number, previewEpoch: number, id: number,
+    sample: PreviewSample | null | undefined): void {
+    if (sample === undefined || !state.connection.cardPreviews || this.state !== state || state.phase !== "active" ||
+        state.generation !== generation || !this.previewEnabled || previewEpoch !== this.previewEpoch || id <= state.lastImage) return;
+    state.lastImage = id;
+    if (!sample) {
+      this.pendingPreview = undefined;
+      this.clearPreview(state);
+      return;
+    }
+    this.pendingPreview = { state, generation, sequence: ++state.sequence, sample };
+    this.drainPreviews();
+  }
+
+  private drainPreviews(): void {
+    if (this.encoding || !this.pendingPreview) return;
+    this.encoding = true;
+    // Do not decode on the action path. Only retain the newest waiting image.
+    setImmediate(() => void (async () => {
+      const job = this.pendingPreview;
+      this.pendingPreview = undefined;
+      if (!job) return;
+      const { state, generation, sequence, sample } = job;
+      const epoch = this.previewEpoch;
+      const id = state.lastImage;
+      const data = await encodePreview(sample.image).catch(() => undefined);
+      if (this.state !== state || state.phase !== "active" || state.generation !== generation ||
+          epoch !== this.previewEpoch || id !== state.lastImage || !this.previewEnabled) return;
+      await this.send(state, { operation: "preview_update", generation, sequence,
+        ...(data ? { preview: { target: sample.target, data } } : {}) }, SESSION_MS);
+    })().finally(() => { this.encoding = false; this.drainPreviews(); }));
+  }
 
   private async send(state: State, message: DesktopActivityMessage, timeout: number): Promise<boolean> {
     if (state !== this.state || (this.humanStop?.stopped && message.operation !== "end")) return false;
@@ -164,6 +229,7 @@ export class DesktopActivity {
     const generation = ++state.generation;
     state.sequence = 0;
     state.lastResult = 0;
+    state.lastImage = 0;
     const current = () => this.state === state && state.phase === "beginning" && state.generation === generation;
     const interrupt = () => { if (current()) void this.end("interrupted"); };
     signal?.addEventListener("abort", interrupt, { once: true });
@@ -192,6 +258,7 @@ export class DesktopActivity {
     if (state.ending) return state.ending;
     if (state.phase === "inactive") return "inactive";
     state.phase = "ending";
+    this.pendingPreview = undefined;
     return state.ending = this.send(state, { operation: "end", outcome }, SESSION_MS).then(accepted => {
       state.phase = "inactive";
       state.ending = undefined;
@@ -210,11 +277,21 @@ export class DesktopActivity {
     run: () => Promise<T>, isRefusal?: (error: unknown) => boolean, options: {
       eligible?: boolean; observedWindow?: (result: NonNullable<T>) => DesktopWindow | undefined;
       caption?: (result: NonNullable<T>) => DesktopWindowCaption | undefined;
+      preview?: (result: NonNullable<T>) => PreviewSample | null | undefined;
     } = {}): Promise<T> {
     const state = this.state;
     if (!state || signal?.aborted || this.humanStop?.stopped) return context.exit(run);
     if (state.connection.persistent) {
-      if (action.location !== "desktop" || options.eligible === false) return context.exit(run);
+      if (action.location !== "desktop" || options.eligible === false) {
+        const generation = state.generation, epoch = this.previewEpoch, id = ++this.next;
+        const active = state.phase === "active";
+        const result = await context.exit(run);
+        if (active && result && !signal?.aborted) {
+          try { if (options.preview?.(result as NonNullable<T>) !== undefined) this.samplePreview(state, generation, epoch, id, null); }
+          catch { /* Presentation is best effort. */ }
+        }
+        return result;
+      }
       if (state.beginning) await state.beginning;
       else if (state.phase === "inactive") await this.start(state, IMPLICIT_INTENT, signal);
     }
@@ -222,6 +299,7 @@ export class DesktopActivity {
     const id = ++this.next;
     const generation = state.generation;
     const epoch = this.epoch;
+    const previewEpoch = this.previewEpoch;
     let finished = false;
     const finish = (outcome: ActionEnd) => {
       if (finished) return;
@@ -261,6 +339,12 @@ export class DesktopActivity {
             });
           } catch { /* Missing presentation metadata is not an input failure. */ }
         }
+      }
+      if (result && !signal?.aborted) {
+        try {
+          const preview = options.preview?.(result as NonNullable<T>);
+          this.samplePreview(state, generation, previewEpoch, id, accepted ? preview : preview === undefined ? undefined : null);
+        } catch { /* Presentation is best effort. */ }
       }
       return result;
     } catch (error) {

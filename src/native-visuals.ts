@@ -185,10 +185,11 @@ export class NativeVisuals {
     if (next.name === "present_agent_activity" && next.args.kind !== "clear" && performance.now() - next.time > 250) { this.drain(); return; }
     this.busy = true;
     void Promise.resolve().then(() => {
-      if ("scope" in next && next.scope) {
+      if (next.name === "present_agent_activity" && "scope" in next) {
         const scope = this.shared();
-        if (scope?.connection !== next.scope.connection || scope.generation !== next.scope.generation ||
-            scope.epoch !== next.scope.epoch) return;
+        if (!next.scope && scope && next.args.kind !== "clear") return;
+        if (next.scope && (scope?.connection !== next.scope.connection || scope.generation !== next.scope.generation ||
+            scope.epoch !== next.scope.epoch)) return;
       }
       return this.send(next.name, next.args);
     }).then(ok => {
