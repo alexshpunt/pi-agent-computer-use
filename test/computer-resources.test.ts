@@ -6,6 +6,8 @@ import { clickPlan, dragPlan, pressPlan, scrollPlan, typePlan } from "../src/com
 import { actionOutcome } from "../src/computer-renderers.ts";
 import { computerAction, computerEffect, presentComputerResult } from "../src/provider.ts";
 import { ComputerSession, type ComputerMode, type Content, type Driver, type DriverResult } from "../src/session.ts";
+import { DesktopActivity, type DesktopActivityMessage } from "../src/desktop-activity.ts";
+import { VisualSettings } from "../src/native-visuals.ts";
 
 const cwd = "/synthetic-computer-fixture";
 const address = requireComputerAddress;
@@ -58,6 +60,39 @@ async function fixture(platform?: Driver["platform"]) {
     setOutcome(value: typeof outcome) { outcome = value; }, afterInput(value: () => void) { afterInput = value; },
     setBounds(value: typeof liveBounds) { liveBounds = value; } };
 }
+
+test("first desktop discovery begins the row and only a fresh native window Read supplies its anchor", async () => {
+  const f = await fixture("windows");
+  const marker = "PiComputerUse.0123456789abcdef0123456789abcdef:42:1";
+  f.setLifetime(marker);
+  const publisher = new DesktopActivity(new VisualSettings(), () => "Scratch");
+  const messages: DesktopActivityMessage[] = [];
+  f.driver.desktopActivity = publisher;
+  f.driver.connectDesktopActivity = async () => {
+    publisher.attach({ persistent: true, async send(message) { messages.push(message); return true; } });
+    return true;
+  };
+  try {
+    expect((await f.resources.read(address("computer:session"), cwd))).toBeUndefined();
+    expect(messages).toEqual([]);
+    const discovered = await f.resources.search(address("computer:machine/local/windows"), cwd, "");
+    expect(discovered.details.status).toBe("listed");
+    const [{ window_ref }] = discovered.details.state!.windows as { window_ref: string }[];
+    expect(messages.map(message => message.operation)).toEqual(["configure", "begin", "status_update", "action_start", "action_end"]);
+    expect(f.captures()).toHaveLength(0);
+
+    const opened = address(computerSource("window", window_ref));
+    const read = await f.resources.read(opened, cwd, ["ui"]);
+    expect(read?.details.status).toBe("observed");
+    const observed = messages.at(-1);
+    expect(observed).toEqual({ operation: "status_update", generation: 1, sequence: 2, name: "Scratch",
+      pi_pid: process.pid, window: { window_id: 91, pid: 42, identity: marker } });
+    const cached = address(computerSource("observation", read!.details.observation_id!));
+    expect((await f.resources.read(cached, cwd, ["ui"]))?.details.status).toBe("observed");
+    expect(messages.at(-1)).toBe(observed);
+    expect(f.captures()).toHaveLength(1);
+  } finally { publisher.dispose(); }
+});
 
 test("uncertain YOLO profile cleanup remains a Safe-mode blocker after session release", async () => {
   const f = await fixture();

@@ -240,12 +240,16 @@ export class McpDriver implements Driver {
     return this.windowIdentity?.identify(target, create, signal) ?? Promise.resolve(undefined);
   }
 
-  /** Only an explicit begin may open a connection for desktop activity. */
+  /** Reuse startup for an operation already taking the native driver route. */
+  async connectDesktopActivity(signal?: AbortSignal): Promise<boolean> {
+    if (!this.desktopActivity || this.activityClosed || this.humanStop?.stopped || signal?.aborted) return false;
+    try { await this.connect(signal); } catch { return false; }
+    return !this.activityClosed && !this.humanStop?.stopped && !signal?.aborted;
+  }
+
   async beginDesktopActivity(intent: string, signal?: AbortSignal): Promise<DesktopActivityStatus> {
     if (!this.desktopActivity) return "unsupported";
-    if (this.activityClosed || this.humanStop?.stopped || signal?.aborted) return "unavailable";
-    try { await this.connect(signal); } catch { return "unavailable"; }
-    if (this.activityClosed || this.humanStop?.stopped || signal?.aborted) return "unavailable";
+    if (!await this.connectDesktopActivity(signal)) return "unavailable";
     return this.activityConnection ? this.desktopActivity.begin(intent, signal) : "unsupported";
   }
 
@@ -328,8 +332,10 @@ export class McpDriver implements Driver {
         if (!claimed || claimed.isError || (claimed.structuredContent as { status?: unknown } | undefined)?.status !== "claimed") this.claims.delete(window);
       }
       signal?.throwIfAborted();
-      if (!this.activityClosed && this.desktopActivity && tools.some(tool => tool.name === "agent_desktop_activity" && tool.inputSchema.type === "object")) {
-        const connection: ActivityConnection = { send: async (message, timeout) => {
+      const activityTool = tools.find(tool => tool.name === "agent_desktop_activity" && tool.inputSchema.type === "object");
+      if (!this.activityClosed && this.desktopActivity && activityTool) {
+        const operations = (activityTool.inputSchema.properties?.operation as { enum?: unknown } | undefined)?.enum;
+        const connection: ActivityConnection = { persistent: Array.isArray(operations) && operations.includes("status_update"), send: async (message, timeout) => {
           if (this.client !== client) return false;
           const result = CallToolResultSchema.parse(await client.callTool({ name: "agent_desktop_activity", arguments: { ...message } }, undefined, { timeout }));
           return !result.isError && result.structuredContent?.status !== "ignored";
@@ -377,7 +383,7 @@ export class McpDriver implements Driver {
     const label = this.sessionLabel?.()?.replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 28);
     return { CUA_DRIVER_RS_TELEMETRY_ENABLED: "false", CUA_DRIVER_RS_UPDATE_CHECK: "false",
       ...(this.envelopes ? { CUA_DRIVER_MCP_ENVELOPES: "1" } : {}), DO_NOT_TRACK: "1",
-      ...(this.desktopActivity ? { CUA_DESKTOP_ACTIVITY: "1" } : {}),
+      ...(this.desktopActivity ? { CUA_DESKTOP_ACTIVITY: "1", CUA_PERSISTENT_DESKTOP_CURSOR: "1" } : {}),
       CUA_ESCAPE_STOP: this.config.escapeStop === false ? "0" : "1", CUA_FOCUS_RETURN: "1", CUA_SHARED_INPUT_LOCK: "1", ...(label ? { CUA_SESSION_LABEL: label } : {}),
       CUA_DRIVER_ALLOW_DEBUGGING_LAUNCH: "1" };
   }

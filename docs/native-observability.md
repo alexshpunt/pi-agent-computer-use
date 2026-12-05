@@ -22,7 +22,15 @@ The panel controls screenshot size, scale, hints and guides for future captures.
 
 ## What a cue means
 
-The agent cursor carries a label: the Pi session's name, or the project folder's name while the session has none. The adapter passes it to the driver process as `CUA_SESSION_LABEL` when the process starts; renaming the session takes effect with the next driver process.
+### Persistent desktop cursor
+
+On the interactive Windows desktop, a driver advertising `agent_desktop_activity.status_update` gives one desktop renderer ownership of the agent's cursor. **Labelled agent cursors** is on by default for this driver. Turning it off hides the cursor without revealing another one. Drivers without this capability keep their existing transient cursor and opt-in HUD point.
+
+The first eligible native desktop operation starts activity without `computer_session begin`. An explicit begin can supply or update the intent. The cursor carries the Pi session's name, or the project folder's name while the session has none. Before the first confirmed pointer action it appears at the centre of the last window the agent opened or Read live. A delivered click, drag or coordinate scroll moves it to the confirmed native point. Refused or unknown input leaves it in place. Browser-page actions, guest-desktop actions and cached observations do not keep it alive.
+
+After two minutes without eligible activity the cursor fades and shows “inactive”. It disappears at ten minutes, at `computer_session end` or when Pi's driver connection closes. Other agents' cursors remain during renderer handoff. Restart older driver peers on the same desktop when upgrading; an older elected renderer still draws the older HUD.
+
+### Transient cards
 
 A card stays on screen until the next card replaces it, so consecutive actions do not blink. A card that nothing replaces stays about two seconds and fades out over 500 ms. A clear, a settings change or the end of the session hides it at once.
 
@@ -54,4 +62,4 @@ The worker falls back to Chrome's own screenshot, which can flash, when the deri
 
 Use the exact source and file hashes in [the runtime pins](bundled-runtime.md). Before shipping a native visual runtime, check a real Windows desktop for focus and hit testing, capture exclusion, source changes, multi-monitor geometry, concurrent sessions, reduced motion, cancellation and cleanup. Measure input latency independently of animation and bound idle/active resource use. Keep private desktop recordings in ignored local artifacts.
 
-The [persistent desktop activity proposal](persistent-desktop-activity.md) maps the current renderer and specifies persistent, interactive cursors and cards.
+The [persistent desktop activity proposal](persistent-desktop-activity.md) maps the original renderer and specifies the remaining interactive cards and previews.

@@ -14,24 +14,33 @@ type ActionEnd = End | "refused" | "unknown";
 type Configuration = { operation: "configure"; label: string; panel: boolean; outline: boolean; point: boolean };
 export type DesktopActivityMessage =
   | Configuration
-  | { operation: "begin"; intent: string }
+  | { operation: "begin"; intent: string; generation?: number }
   | { operation: "end"; outcome: End }
   | ({ operation: "action_start"; id: number } & DesktopAction)
-  | { operation: "action_end"; id: number; outcome: ActionEnd };
+  | { operation: "action_end"; id: number; outcome: ActionEnd }
+  | { operation: "status_update"; generation: number; sequence: number; name: string; pi_pid: number;
+      intent?: string; window?: DesktopAction["window"] };
 export type DesktopActivityStatus = "begun" | "active" | "ended" | "inactive" | "unsupported" | "unavailable";
-export interface ActivityConnection { send(message: DesktopActivityMessage, timeout: number): Promise<boolean> }
+export interface ActivityConnection {
+  readonly persistent?: boolean;
+  send(message: DesktopActivityMessage, timeout: number): Promise<boolean>;
+}
 interface State {
   connection: ActivityConnection;
   phase: "inactive" | "beginning" | "active" | "ending";
   configuration?: { request: Configuration; applied: Promise<boolean> };
   generation: number;
+  sequence: number;
+  beginning?: Promise<DesktopActivityStatus>;
   ending?: Promise<DesktopActivityStatus>;
 }
 const context = new AsyncLocalStorage<{ state: State; generation: number; id: number; finished(): boolean }>();
 const ACTION_MS = 100;
 const SESSION_MS = 500;
+const IMPLICIT_INTENT = "Working on the desktop";
+const nativeWindow = ({ window_id, pid, identity }: NonNullable<DesktopAction["window"]>) => ({ window_id, pid, identity });
 
-/** One best-effort activity publisher. Native metadata is scoped to one explicit session and its exact MCP connection. */
+/** Best-effort presentation scoped to a single driver connection. It never grants input or capture authority. */
 export class DesktopActivity {
   private state?: State;
   private next = 0;
@@ -45,8 +54,9 @@ export class DesktopActivity {
   }
 
   get active(): boolean { return this.state?.phase === "active"; }
+  get persistent(): boolean { return this.state?.connection.persistent === true; }
 
-  attach(connection: ActivityConnection): void { this.state = { connection, phase: "inactive", generation: 0 }; }
+  attach(connection: ActivityConnection): void { this.state = { connection, phase: "inactive", generation: 0, sequence: 0 }; }
   detach(connection: ActivityConnection): void { if (this.state?.connection === connection) this.state = undefined; }
   dispose(): void { this.state = undefined; this.unsubscribe(); }
 
@@ -62,12 +72,17 @@ export class DesktopActivity {
     finally { clearTimeout(timer); }
   }
 
+  private displayName(): string {
+    return this.label()?.normalize("NFKC").replace(/[^\p{L}\p{N} ._-]/gu, "").trim() || "Agent";
+  }
+
   private configure(state: State, options: VisualOptions): Promise<boolean> {
-    const { activity_panel: panel, activity_outlines: outline, activity_cursors: point } = options;
-    const name = this.label()?.normalize("NFKC").replace(/[^\p{L}\p{N} ._-]/gu, "").trim() || "Agent";
-    // The HUD clips from the right, so the process identifier must precede a long name.
+    const { activity_panel: panel, activity_outlines: outline, activity_cursors } = options;
+    // Keep the legacy point badge opt-in when an older driver owns its own cursor.
+    const point = state.connection.persistent ? activity_cursors : this.settings.desktopCursorPreference() ?? false;
+    // The legacy HUD clips from the right, so the PID precedes a long name.
     const prefix = `Pi ${process.pid} · `;
-    const label = prefix + [...name].slice(0, 48 - prefix.length).join("");
+    const label = prefix + [...this.displayName()].slice(0, 48 - prefix.length).join("");
     const previous = state.configuration;
     if (previous?.request.label === label && previous.request.panel === panel && previous.request.outline === outline && previous.request.point === point)
       return previous.applied;
@@ -80,26 +95,52 @@ export class DesktopActivity {
     return applied;
   }
 
+  private updateStatus(state: State, generation: number, intent?: string, window?: DesktopAction["window"]): void {
+    if (!state.connection.persistent || state.phase !== "active" || state.generation !== generation) return;
+    void this.send(state, { operation: "status_update", generation, sequence: ++state.sequence,
+      name: [...this.displayName()].slice(0, 48).join(""), pi_pid: process.pid,
+      ...(intent !== undefined ? { intent } : {}), ...(window ? { window: nativeWindow(window) } : {}),
+    }, ACTION_MS);
+  }
+
   async begin(intent: string, signal?: AbortSignal): Promise<DesktopActivityStatus> {
     const state = this.state;
     if (!state || signal?.aborted || state.phase === "ending") return "unavailable";
-    if (state.phase === "active" || state.phase === "beginning") return "active";
+    if (state.phase === "beginning" && !state.connection.persistent) return "active";
+    if (state.beginning) await state.beginning;
+    if (this.state !== state || signal?.aborted) return "unavailable";
+    if (state.phase === "active") {
+      this.updateStatus(state, state.generation, intent);
+      return "active";
+    }
+    return this.start(state, intent, signal);
+  }
+
+  private start(state: State, intent: string, signal?: AbortSignal): Promise<DesktopActivityStatus> {
+    if (state.phase !== "inactive" || signal?.aborted) return Promise.resolve("unavailable");
     state.phase = "beginning";
     const generation = ++state.generation;
+    state.sequence = 0;
     const current = () => this.state === state && state.phase === "beginning" && state.generation === generation;
     const interrupt = () => { if (current()) void this.end("interrupted"); };
     signal?.addEventListener("abort", interrupt, { once: true });
-    try {
-      if (!await this.configure(state, this.settings.current()) || !current() || signal?.aborted) return "unavailable";
-      const accepted = await this.send(state, { operation: "begin", intent }, SESSION_MS);
-      if (!current() || signal?.aborted) return "unavailable";
-      if (!accepted) { await this.end("interrupted"); return "unavailable"; }
-      state.phase = "active";
-      return "begun";
-    } finally {
-      signal?.removeEventListener("abort", interrupt);
-      if (state.phase === "beginning" && state.generation === generation) state.phase = "inactive";
-    }
+    return state.beginning = (async () => {
+      try {
+        if (!await this.configure(state, this.settings.current()) || !current() || signal?.aborted) return "unavailable";
+        const accepted = await this.send(state, { operation: "begin", intent, ...(state.connection.persistent ? { generation } : {}) }, SESSION_MS);
+        if (!current() || signal?.aborted) return "unavailable";
+        if (!accepted) { await this.end("interrupted"); return "unavailable"; }
+        state.phase = "active";
+        this.updateStatus(state, generation);
+        return "begun";
+      } finally {
+        signal?.removeEventListener("abort", interrupt);
+        if (state.generation === generation) {
+          state.beginning = undefined;
+          if (state.phase === "beginning") state.phase = "inactive";
+        }
+      }
+    })();
   }
 
   async end(outcome: End): Promise<DesktopActivityStatus> {
@@ -115,7 +156,7 @@ export class DesktopActivity {
     });
   }
 
-  /** Get a native action correlation ID only when the call is inside this publisher's admitted desktop action. */
+  /** Get a native action correlation ID only inside this connection's admitted desktop action. */
   id(connection: ActivityConnection | undefined): number | undefined {
     const scope = context.getStore();
     return scope && scope.state === this.state && scope.state.connection === connection && scope.state.phase === "active" &&
@@ -123,30 +164,46 @@ export class DesktopActivity {
   }
 
   async run<T extends { details: { status: string } } | undefined>(action: DesktopAction, signal: AbortSignal | undefined,
-    run: () => Promise<T>, isRefusal?: (error: unknown) => boolean): Promise<T> {
+    run: () => Promise<T>, isRefusal?: (error: unknown) => boolean, options: {
+      eligible?: boolean; observedWindow?: (result: NonNullable<T>) => DesktopAction["window"];
+    } = {}): Promise<T> {
     const state = this.state;
-    if (!state || state.phase !== "active" || signal?.aborted) return run();
+    if (!state || signal?.aborted) return context.exit(run);
+    if (state.connection.persistent) {
+      if (action.location !== "desktop" || options.eligible === false) return context.exit(run);
+      if (state.beginning) await state.beginning;
+      else if (state.phase === "inactive") await this.start(state, IMPLICIT_INTENT, signal);
+    }
+    if (state !== this.state || state.phase !== "active" || signal?.aborted) return context.exit(run);
     const id = ++this.next;
     const generation = state.generation;
     let finished = false;
     const finish = (outcome: ActionEnd) => {
       if (finished) return;
       finished = true;
-      void this.send(state, { operation: "action_end", id, outcome }, ACTION_MS);
+      if (state.phase === "active" && state.generation === generation)
+        void this.send(state, { operation: "action_end", id, outcome }, ACTION_MS);
     };
     const interrupt = () => {
       finish("interrupted");
-      if (this.state === state && state.generation === generation) void this.end("interrupted");
+      if (!state.connection.persistent && this.state === state && state.generation === generation) void this.end("interrupted");
     };
     signal?.addEventListener("abort", interrupt, { once: true });
     try {
       const { kind, location, delivery } = action;
-      const target = location === "desktop" ? action.window : undefined;
-      const window = target && { window_id: target.window_id, pid: target.pid, identity: target.identity };
+      const window = location === "desktop" && action.window ? nativeWindow(action.window) : undefined;
       const accepted = await this.send(state, { operation: "action_start", id, kind, location, delivery, ...(window ? { window } : {}) }, ACTION_MS);
       const result = accepted && action.location === "desktop" && !signal?.aborted && state.phase === "active" && state.generation === generation
         ? await context.run({ state, generation, id, finished: () => finished }, run) : await context.exit(run);
-      finish(signal?.aborted ? "interrupted" : result?.details.status === "refused" ? "refused" : result?.details.status === "unknown" ? "unknown" : "completed");
+      const status = result?.details.status;
+      // A pointer candidate may commit only for a normalized delivery receipt.
+      const pointer = kind === "click" || kind === "drag" || kind === "scroll";
+      finish(signal?.aborted ? "interrupted" : status === "refused" ? "refused" :
+        status === "unknown" || (state.connection.persistent && pointer && status !== "delivered") ? "unknown" : "completed");
+      if (accepted && result && !signal?.aborted && (status === "observed" || status === "delivered")) {
+        const observed = options.observedWindow?.(result as NonNullable<T>);
+        this.updateStatus(state, generation, undefined, observed);
+      }
       return result;
     } catch (error) {
       finish(signal?.aborted ? "interrupted" : isRefusal?.(error) ? "refused" : "unknown");

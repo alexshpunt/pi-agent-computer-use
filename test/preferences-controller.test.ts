@@ -27,7 +27,7 @@ test("desktop activity cues default to off and each one inherits independently",
   const ctx = { cwd: path.join(root, "project"), hasUI: true, isProjectTrusted: () => true, ui: { notify: vi.fn(), setStatus: vi.fn() } } as unknown as ExtensionCommandContext;
   const visuals = new VisualSettings(); visuals.restore({ preset: "full", pointer: false });
   const prefs = new PreferencesController(new CuaImageSettings(), visuals, registerComputerMode(pi));
-  expect(visuals.current()).toMatchObject({ activity_panel: false, activity_outlines: false, activity_cursors: false, pointer: false });
+  expect(visuals.current()).toMatchObject({ activity_panel: false, activity_outlines: false, activity_cursors: true, pointer: false });
   await prefs.set(ctx, "global", "activity_panel", true);
   await prefs.set(ctx, "global", "activity_cursors", true);
   await prefs.set(ctx, "project", "activity_outlines", true);

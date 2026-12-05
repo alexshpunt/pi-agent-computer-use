@@ -418,19 +418,28 @@ export class ComputerResources {
     await Promise.all(sessions.map(session => session?.desktopActivity?.end("interrupted")));
   }
 
-  /** Report only to a known host that already has an explicit session. Never provision a host for telemetry. */
-  private activity<T extends ComputerResult | undefined>(address: ComputerAddress, place: Place | undefined, kind: ActivityKind,
-    signal: AbortSignal | undefined, run: () => Promise<T>, route: "native" | "page" | "auto" | "separate_desktop" = "native", noInput = false): Promise<T> {
+  /** Presentation uses the operation's own host, never provisions another one. */
+  private async activity<T extends ComputerResult | undefined>(address: ComputerAddress, place: Place | undefined, kind: ActivityKind,
+    signal: AbortSignal | undefined, run: () => Promise<T>, route: "native" | "page" | "auto" | "separate_desktop" = "native", noInput = false,
+    options: { eligible?: boolean; connect?: boolean; anchor?: boolean } = {}): Promise<T> {
     const host = place && this.openHost(place.machine);
     const activity = host?.desktopActivity;
-    if (!host || !activity?.active || !place) return run();
+    if (!host || !activity || !place) return run();
     const ref = address.kind === "window" || address.kind === "viewport" ? address.ref
       : address.kind === "observation" ? this.snapshots.get(address.ref)?.target.window_ref : undefined;
     const location: DesktopAction["location"] = place.sandbox || route === "separate_desktop" ? "separate_desktop"
       : route === "page" || (route === "auto" && ref !== undefined && host.isBrowserWindow(ref)) ? "browser" : "desktop";
+    const eligible = options.eligible ?? !["files", "clipboard", "other"].includes(kind);
+    // Initial discovery, display Read and app launch already require this connection.
+    // Once connected, all eligible native actions can establish activity without an explicit begin.
+    if (options.connect && eligible && location === "desktop") await host.connectDesktopActivity(signal);
     const window = location === "desktop" && ref !== undefined ? host.desktopActivityWindow(ref) : undefined;
     const delivery = noInput ? "none" : place.sandbox || location === "browser" ? "direct" : "unknown";
-    return activity.run({ kind, location, delivery, ...(window ? { window } : {}) }, signal, run, error => error instanceof ComputerRequestError);
+    return activity.run({ kind, location, delivery, ...(window ? { window } : {}) }, signal, run,
+      error => error instanceof ComputerRequestError, { eligible, observedWindow: options.anchor ? result => {
+        const target = result.details.window_ref;
+        return target && !result.details.dom ? host.desktopActivityWindow(target) : undefined;
+      } : undefined });
   }
 
   /** Whether this run has an agent browser with a YOLO debugging port, including one still launching. */
@@ -772,7 +781,13 @@ export class ComputerResources {
     const route = view.kind === "page-image" || view.kind === "dom" || this.isDomObservation(address) ||
       (address.kind === "window" && view.kind === "element" && (view.operation === "crop" || view.operation === "highlight"))
       ? "page" : "native";
-    return this.activity(address, this.place(address), "read", signal, () => this.look(address, cwd, views, view, signal), route, true);
+    if (route === "native" && (address.kind === "display" || (address.kind === "machine" && address.part === "displays")))
+      await this.machineSession(cwd, address.kind === "display" ? address.machine : address.ref, signal);
+    const eligible = route === "native" && (address.kind === "display" || address.kind === "viewport"
+      || (address.kind === "window" && view.kind === "overview"));
+    return this.activity(address, this.place(address), "read", signal, () => this.look(address, cwd, views, view, signal), route, true,
+      { eligible, connect: address.kind === "display" && view.kind === "overview" &&
+        Object.keys(view.capture).every(key => key === "maxLongEdge" || key === "scale"), anchor: eligible && address.kind === "window" });
   }
   /** Capture frames of a window or display over time for computer_record; the sequence address then takes frame Reads. */
   sequence(address: ComputerAddress, cwd: string, views: readonly string[], signal?: AbortSignal): Promise<ComputerResult | undefined> {
@@ -960,8 +975,11 @@ export class ComputerResources {
 
   /** Search permitted discovery metadata or the current collected UI without another native walk; the receipt names its machine. */
   async search(address: ComputerAddress, cwd: string, query: string, limit?: number, signal?: AbortSignal): Promise<ComputerResult> {
+    const discovery = address.kind === "machine" && (address.part === "windows" || address.part === "apps");
+    if (discovery) await this.machineSession(cwd, address.ref, signal);
     const result = await this.activity(address, this.place(address), "read", signal,
-      () => this.searchAt(address, cwd, query, limit, signal), this.isDomObservation(address) ? "page" : "native", true);
+      () => this.searchAt(address, cwd, query, limit, signal), this.isDomObservation(address) ? "page" : "native", true,
+      { eligible: discovery, connect: discovery });
     const windows = result.details.state?.windows;
     if (Array.isArray(windows)) {
       const listed = new Set<string>();
@@ -1196,14 +1214,15 @@ export class ComputerResources {
     if (viewport && plan.space !== undefined) throw new ComputerRequestError("space does not apply in a viewport: its points are pixels of the viewport's image.");
     const place = this.place(address);
     const session = await this.sessionFor(cwd, { window_ref: address.ref }, signal);
-    const browser = session.isBrowserWindow(address.ref);
-    const page = usesPage(plan, browser, !!viewport) && (!plan.then || usesPage(plan.then, browser, !!viewport));
-    return this.activity(address, place, activityKind(plan.label), signal,
-      () => this.inputAt(address.ref, session, plan, cwd, place, signal, viewport), page ? "page" : "native");
+    return this.inputAt(address, session, plan, cwd, place, signal, viewport);
   }
 
-  private async inputAt(window: string, session: ComputerSession, plan: InputPlan, cwd: string, place: Place | undefined,
-    signal?: AbortSignal, viewport?: Viewport): Promise<ComputerResult> {
+  private async inputAt(address: ComputerAddress & { ref: string }, session: ComputerSession,
+    plan: InputPlan, cwd: string, place: Place | undefined, signal?: AbortSignal, viewport?: Viewport): Promise<ComputerResult> {
+    const window = address.ref;
+    const runStep = (step: InputPlan) => this.activity(address, place, activityKind(step.label), signal,
+      () => this.inputStep(window, session, step, cwd, signal, viewport),
+      usesPage(step, session.isBrowserWindow(window), !!viewport) ? "page" : "native");
     const started = performance.now();
     // The first step spends native hints. Bind a unique continuation before changing the first target.
     let follow = plan.then;
@@ -1216,14 +1235,14 @@ export class ComputerResources {
         details: { status: "refused", mode: this.getMode(), window_ref: window }, isError: true });
       follow = { ...follow, target, ...(session.isBrowserWindow(window) && !viewport ? { space: "window" as const } : {}) };
     }
-    let result = await this.inputStep(window, session, plan, cwd, signal, viewport);
+    let result = await runStep(plan);
     // A follow-up such as Enter after typing runs only after the first part was delivered.
     if (follow && result.details.status === "delivered") {
       // Keys that follow input which needed the focus need it too.
       if (result.details.action_capability?.requested_delivery === "foreground") follow = { ...follow, foreground: true };
       const prior = result.details.action_attempts ?? [];
       try {
-        const next = await this.inputStep(window, session, follow, cwd, signal, viewport);
+        const next = await runStep(follow);
         const offset = (prior.at(-1)?.step ?? 0) + 1;
         const attempts = [...prior, ...(next.details.action_attempts ?? []).map(row => ({ ...row, step: row.step + offset }))];
         result = { ...next, content: [...result.content, ...next.content],
@@ -1420,14 +1439,25 @@ export class ComputerResources {
   async perform(address: ComputerAddress, cwd: string, value: string, signal?: AbortSignal): Promise<ComputerResult> {
     const place = this.place(address);
     const run = () => this.performAt(address, cwd, value, signal);
-    if (!place || !this.openHost(place.machine)?.desktopActivity?.active) return this.stamp(place, await run());
-    const action = commandObject(value).action;
+    if (!place) return this.stamp(place, await run());
+    const command = commandObject(value);
+    const action = command.action;
+    const nativeOpen = !place.sandbox && action === "open" && (address.kind === "app" || (address.kind === "machine" && !address.part));
+    if (nativeOpen) {
+      // Validate the actual launch before starting its host or publication.
+      if (address.kind === "machine") openTarget(command, "on that machine");
+      else only(command, ["action"]);
+      await this.machineSession(cwd, place.machine, signal);
+    }
     const kind = activityKind(action);
     // Launching a guest can still touch the host (opening or refocusing a sandbox window), so only established
     // guests are reported as direct. A native attach can also ask the user for approval in a desktop window.
     const route = action === "open_sandbox" || action === "open_session" ? "separate_desktop"
-      : this.isDomObservation(address) ? "page" : kind === "wait" ? "auto" : "native";
-    return this.stamp(place, await this.activity(address, place, kind, signal, run, route, ["wait", "files", "clipboard", "record"].includes(kind)));
+      : this.isDomObservation(address) || action === "open_browser" || action === "attach_browser" ? "page" : kind === "wait" ? "auto" : "native";
+    return this.stamp(place, await this.activity(address, place, kind, signal, run, route,
+      ["wait", "files", "clipboard", "record"].includes(kind),
+      { eligible: !["files", "clipboard", "other"].includes(kind) && action !== "webview2_debugging",
+        connect: nativeOpen, anchor: nativeOpen }));
   }
   private async performAt(address: ComputerAddress, cwd: string, value: string, signal?: AbortSignal, viewport?: PixelBox): Promise<ComputerResult> {
     if (address.kind === "sandbox") {

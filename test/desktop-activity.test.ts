@@ -3,11 +3,11 @@ import { DesktopActivity, type DesktopActivityMessage } from "../src/desktop-act
 import { VisualSettings } from "../src/native-visuals.ts";
 
 const background = { kind: "type" as const, location: "desktop" as const, delivery: "unknown" as const };
-function fixture() {
+function fixture(persistent = false) {
   const settings = new VisualSettings();
   const activity = new DesktopActivity(settings, () => "Editor agent");
   const send = vi.fn(async (_args: DesktopActivityMessage) => true);
-  const connection = { send };
+  const connection = { send, persistent };
   activity.attach(connection);
   return { settings, activity, connection, send, messages: () => send.mock.calls.map(([message]) => message) };
 }
@@ -114,6 +114,48 @@ describe("Windows desktop activity", () => {
     release();
     await old;
     expect(activity.active).toBe(true);
+    activity.dispose();
+  });
+
+  it("does not start or refresh a persistent session for guest, page, or cached work", async () => {
+    const { activity, messages, connection } = fixture(true);
+    for (const location of ["browser", "separate_desktop", "desktop"] as const) {
+      await activity.run({ ...background, location }, undefined, async () => {
+        expect(activity.id(connection)).toBeUndefined();
+        return undefined;
+      }, undefined, { eligible: location !== "desktop" });
+    }
+    expect(messages()).toEqual([]);
+    await activity.run(background, undefined, async () => ({ details: { status: "delivered" } }));
+    const count = messages().length;
+    await activity.run({ ...background, location: "browser" }, undefined, async () => undefined);
+    expect(messages()).toHaveLength(count);
+    activity.dispose();
+  });
+
+  it("drops late results across explicit end and publishes only delivery-confirmed pointer outcomes", async () => {
+    const { activity, messages } = fixture(true);
+    const click = { ...background, kind: "click" as const };
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let enter!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const old = activity.run(click, undefined, async () => {
+      enter();
+      await held;
+      return { details: { status: "delivered" } };
+    });
+    await entered;
+    expect(await activity.begin("Inspect the form")).toBe("active");
+    expect(messages().at(-1)).toMatchObject({ operation: "status_update", generation: 1, sequence: 2, intent: "Inspect the form" });
+    await activity.end("completed");
+    for (const status of ["unknown", "refused", "observed", "delivered"])
+      await activity.run(click, undefined, async () => ({ details: { status } }));
+    release();
+    await old;
+    expect(messages().filter(message => message.operation === "begin").map(message => message.generation)).toEqual([1, 2]);
+    expect(messages().filter(message => message.operation === "action_end").map(message => [message.id, message.outcome]))
+      .toEqual([[2, "unknown"], [3, "refused"], [4, "unknown"], [5, "completed"]]);
     activity.dispose();
   });
 
