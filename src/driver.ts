@@ -224,7 +224,7 @@ export class McpDriver implements Driver {
       if (!this.nativeVisualsAvailable) return false;
       const result = CallToolResultSchema.parse(await this.client.callTool({ name, arguments: args }, undefined, { timeout: 2000 }));
       return !result.isError;
-    }, visualSettings);
+    }, visualSettings, () => this.desktopActivity?.sharedPresentation());
     this.visuals = this.presentation.flash;
     if (this.humanStop) this.stopSubscriptions.push(this.humanStop.onResume(() => {
       this.stoppedNatively = false;
@@ -335,8 +335,13 @@ export class McpDriver implements Driver {
       signal?.throwIfAborted();
       const activityTool = tools.find(tool => tool.name === "agent_desktop_activity" && tool.inputSchema.type === "object");
       if (!this.activityClosed && this.desktopActivity && activityTool) {
-        const operations = (activityTool.inputSchema.properties?.operation as { enum?: unknown } | undefined)?.enum;
-        const connection: ActivityConnection = { persistent: Array.isArray(operations) && operations.includes("status_update"), send: async (message, timeout) => {
+        const properties = activityTool.inputSchema.properties ?? {};
+        const operations = (properties.operation as { enum?: unknown } | undefined)?.enum;
+        const persistent = Array.isArray(operations) && operations.includes("status_update");
+        const richStatus = persistent && operations.includes("clear_status") && "window_caption" in properties && "last_action" in properties;
+        const presentationProperties = tools.find(tool => tool.name === "present_agent_activity")?.inputSchema.properties ?? {};
+        const sharedCards = persistent && "desktop_generation" in presentationProperties && "desktop_sequence" in presentationProperties;
+        const connection: ActivityConnection = { persistent, richStatus, sharedCards, send: async (message, timeout) => {
           if (this.client !== client) return false;
           const result = CallToolResultSchema.parse(await client.callTool({ name: "agent_desktop_activity", arguments: { ...message } }, undefined, { timeout }));
           return !result.isError && result.structuredContent?.status !== "ignored";
@@ -382,9 +387,13 @@ export class McpDriver implements Driver {
    */
   private driverVariables(): Record<string, string> {
     const label = this.sessionLabel?.()?.replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 28);
+    // Startup verifies the shipped bundle before passing the interactive HUD opt-in to it.
+    const shippedWindows = this.bundledWindows && this.config.bundled?.source === shippedRuntime.source;
+    const experimentalOverride = this.config.driverOverride && process.env.CUA_DESKTOP_ACTIVITY_INTERACTIVE === "1";
     return { CUA_DRIVER_RS_TELEMETRY_ENABLED: "false", CUA_DRIVER_RS_UPDATE_CHECK: "false",
       ...(this.envelopes ? { CUA_DRIVER_MCP_ENVELOPES: "1" } : {}), DO_NOT_TRACK: "1",
       ...(this.desktopActivity ? { CUA_DESKTOP_ACTIVITY: "1", CUA_PERSISTENT_DESKTOP_CURSOR: "1" } : {}),
+      ...(this.desktopActivity && (shippedWindows || experimentalOverride) ? { CUA_DESKTOP_ACTIVITY_INTERACTIVE: "1" } : {}),
       CUA_ESCAPE_STOP: this.config.escapeStop === false ? "0" : "1", CUA_FOCUS_RETURN: "1", CUA_SHARED_INPUT_LOCK: "1", ...(label ? { CUA_SESSION_LABEL: label } : {}),
       CUA_DRIVER_ALLOW_DEBUGGING_LAUNCH: "1" };
   }

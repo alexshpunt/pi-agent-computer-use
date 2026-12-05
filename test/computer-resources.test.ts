@@ -132,6 +132,51 @@ test("desktop discovery starts activity and live Read or Open supplies the windo
   } finally { publisher.dispose(); }
 });
 
+test("desktop captions use the final native Read and only cache metadata for the exact window", async () => {
+  const f = await fixture("windows");
+  const marker = "PiComputerUse.0123456789abcdef0123456789abcdef:42:1";
+  f.setLifetime(marker);
+  const settings = new VisualSettings();
+  const publisher = new DesktopActivity(settings, () => "Scratch");
+  const messages: DesktopActivityMessage[] = [];
+  f.driver.desktopActivity = publisher;
+  publisher.attach({ persistent: true, richStatus: true, async send(message) { messages.push(message); return true; } });
+  f.driver.connectDesktopActivity = async () => true;
+  const native = vi.mocked(f.driver.call);
+  const original = native.getMockImplementation()!;
+  let withTitle = true;
+  native.mockImplementation(async (name, args, signal) => {
+    if (name === "list_windows") return { content: [], structuredContent: { windows: [
+      { pid: 42, window_id: 91, title: "Listed title", app_name: "Editor.exe" },
+      { pid: 42, window_id: 92 },
+    ] } };
+    const result = await original(name, args, signal);
+    if (name !== "get_window_state") return result;
+    return { ...result, structuredContent: { ...result.structuredContent, window_id: args.window_id,
+      ...(args.window_id === 91 && withTitle ? { window_title: "Live\n\u202e title" } : {}) } };
+  });
+  const read = (ref: string) => f.resources.read(address(computerSource("window", ref)), cwd, ["ui"]);
+  try {
+    const listed = await f.resources.search(address("computer:machine/local/windows"), cwd, "");
+    const [first, second] = listed.details.state!.windows as { window_ref: string }[];
+    expect(f.captures()).toHaveLength(0);
+    await read(first.window_ref);
+    expect(messages.at(-1)).toMatchObject({ operation: "status_update", last_action: { kind: "read", receipt: "observed" },
+      window_caption: { target: { pid: 42, window_id: 91, identity: marker }, title: "Live title", app: "Editor.exe" } });
+    await read(second.window_ref);
+    const secondUpdate = messages.at(-1);
+    expect(secondUpdate?.operation === "status_update" && secondUpdate.window_caption)
+      .toEqual({ target: { pid: 42, window_id: 92, identity: marker } });
+    settings.clear();
+    withTitle = false;
+    await read(first.window_ref);
+    const postClear = messages.at(-1);
+    expect(postClear?.operation === "status_update" && postClear.window_caption)
+      .toEqual({ target: { pid: 42, window_id: 91, identity: marker } });
+    expect(f.captures()).toHaveLength(3);
+  } finally { publisher.dispose(); }
+});
+
 test("a native input timeline restarts desktop activity without claiming a pointer receipt", async () => {
   const f = await fixture("windows");
   const publisher = new DesktopActivity(new VisualSettings(), () => "Scratch");

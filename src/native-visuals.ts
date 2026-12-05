@@ -109,17 +109,22 @@ export function shownTypedText(text: string | undefined): string | undefined {
   return shown ? [...shown].slice(-200).join("") : undefined;
 }
 
+type SharedPresentation = { connection: object; generation: number; sequence: number; epoch: number; admitted: boolean };
+const desktopScope = (scope: SharedPresentation | undefined) => scope
+  ? { desktop_generation: scope.generation, desktop_sequence: scope.sequence } : {};
+
 /** One native admission in flight and one replaceable pending image. Native owns animation timing. */
 export class NativeVisuals {
   private generation = 0;
-  private pending?: { name: "present_agent_activity" | "set_agent_visuals"; args: Record<string, unknown>; time: number };
+  private pending?: { name: "present_agent_activity" | "set_agent_visuals"; args: Record<string, unknown>; time: number; scope?: SharedPresentation };
   private config?: VisualOptions;
   private busy = false;
   private closed = false;
   private unavailable = false;
   private release?: () => void;
   private readonly unsubscribe: () => void;
-  constructor(private readonly send: Send, private readonly settings = new VisualSettings()) {
+  constructor(private readonly send: Send, private readonly settings = new VisualSettings(),
+    private readonly shared: () => SharedPresentation | undefined = () => undefined) {
     const preferences = settings.subscribe(value => {
       ++this.generation; this.release?.(); this.release = undefined; this.pending = undefined;
       this.config = value; this.drain();
@@ -132,21 +137,28 @@ export class NativeVisuals {
     if (this.closed || signal?.aborted || this.settings.current().preset === "off") return { status: "skipped" };
     if (this.unavailable) return { status: "unavailable", reason: "native_visuals_unavailable" };
     if (!valid(frame)) { this.clear(); return { status: "unavailable", reason: "native_geometry_unavailable" }; }
+    const { mark, image } = frame;
+    const options = this.settings.current();
+    const scope = this.shared();
+    const detailsEnabled = ["scroll", "scroll_at", "drag"].includes(frame.action ?? "") ? options.scroll_drag
+      : ["click", "right_click", "double_click"].includes(frame.action ?? "") ? options.pointer : options.keyboard && options.typed_text;
+    const detail = mark?.kind === "action" && detailsEnabled ? frame.typedText : undefined;
+    // The persistent card owns this slot. A thumbnail or speculative mark cannot open a second card.
+    if (scope && (!scope.admitted || frame.outcome !== "delivered" || !detail || "display" in frame)) return { status: "skipped" };
+    if (mark?.kind !== "action" && !options.observations) return { status: "skipped" };
     const generation = ++this.generation;
     this.release?.(); this.release = undefined;
-    const { mark, image } = frame;
     const source = structuredClone("display" in frame ? { display: frame.display, bounds: frame.bounds } : { ...frame.target, identity: frame.identity, bounds: frame.bounds });
-    const options = this.settings.current();
-    if (mark?.kind !== "action" && !options.observations) return { status: "skipped" };
     const args: Record<string, unknown> = { generation, kind: mark?.kind ?? "overview", source,
+      ...desktopScope(scope),
       ...(mark?.region ? { region: { ...mark.region } } : {}), ...(mark?.point ? { point: { ...mark.point } } : {}),
       ...(frame.action ? { action: frame.action } : {}), ...(frame.outcome ? { outcome: frame.outcome } : {}),
-      ...(mark?.kind === "action" && frame.typedText && (["scroll", "scroll_at", "drag"].includes(frame.action ?? "") ? options.scroll_drag : ["click", "right_click", "double_click"].includes(frame.action ?? "") ? options.pointer : options.keyboard && options.typed_text) ? { typed_text: frame.typedText } : {}) };
+      ...(detail ? { typed_text: detail } : {}) };
     // The native receiver caps each JSON request at 1 MiB. Reserve room for the envelope and source geometry.
     // Oversized images still get a source frame, without a preview.
-    if (options.previews && image && ["image/png", "image/jpeg"].includes(image.mimeType) && image.data.length <= 768 * 1024)
+    if (!scope && options.previews && image && ["image/png", "image/jpeg"].includes(image.mimeType) && image.data.length <= 768 * 1024)
       args.image = { data: image.data, mime_type: image.mimeType };
-    this.pending = { name: "present_agent_activity", args, time: performance.now() };
+    this.pending = { name: "present_agent_activity", args, time: performance.now(), scope };
     const abort = () => { if (generation === this.generation) this.clear(); };
     if (signal) {
       signal.addEventListener("abort", abort, { once: true });
@@ -160,7 +172,9 @@ export class NativeVisuals {
   clear(): void {
     ++this.generation; this.release?.(); this.release = undefined;
     if (this.closed || this.unavailable) { this.pending = undefined; return; }
-    this.pending = { name: "present_agent_activity", args: { kind: "clear", generation: this.generation }, time: performance.now() };
+    const scope = this.shared();
+    this.pending = { name: "present_agent_activity", args: { kind: "clear", generation: this.generation,
+      ...desktopScope(scope) }, time: performance.now(), scope };
     this.drain();
   }
   private drain(): void {
@@ -170,7 +184,14 @@ export class NativeVisuals {
     if (this.config) this.config = undefined; else this.pending = undefined;
     if (next.name === "present_agent_activity" && next.args.kind !== "clear" && performance.now() - next.time > 250) { this.drain(); return; }
     this.busy = true;
-    void Promise.resolve().then(() => this.send(next.name, next.args)).then(ok => {
+    void Promise.resolve().then(() => {
+      if ("scope" in next && next.scope) {
+        const scope = this.shared();
+        if (scope?.connection !== next.scope.connection || scope.generation !== next.scope.generation ||
+            scope.epoch !== next.scope.epoch) return;
+      }
+      return this.send(next.name, next.args);
+    }).then(ok => {
       if (ok === false) { this.unavailable = true; this.pending = undefined; this.config = undefined; }
     }).catch(() => { this.unavailable = true; this.pending = undefined; this.config = undefined; }).finally(() => { this.busy = false; this.drain(); });
   }

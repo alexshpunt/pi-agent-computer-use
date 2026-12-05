@@ -41,6 +41,7 @@ async function fixture() {
 test("bundled startup checks envelopes/schema, forwards interop and display environment and refuses missing native tools without a call", async () => {
   const { runtime, interop, cleanup, log } = await fixture();
   vi.stubEnv("DISPLAY", "owned-fixture:123");
+  vi.stubEnv("CUA_DESKTOP_ACTIVITY_INTERACTIVE", "1");
   const transports: StdioClientTransport[] = [];
   const start = StdioClientTransport.prototype.start;
   const spy = vi.spyOn(StdioClientTransport.prototype, "start").mockImplementation(function (this: StdioClientTransport) {
@@ -53,7 +54,10 @@ test("bundled startup checks envelopes/schema, forwards interop and display envi
       backend.call("list_apps", {}), backend.call("unavailable_tool", {}),
       backend.call("claim_window", { pid: 10, window_id: 7, holder: "test" }),
     ]);
-    expect(result.structuredContent).toMatchObject({ environment: { display: "owned-fixture:123", envelopes: "1", telemetry: "false" } });
+    // An older bundle must not acquire interactive HUD hit regions from the parent's environment.
+    expect(result.structuredContent).toMatchObject({ environment: {
+      display: "owned-fixture:123", envelopes: "1", telemetry: "false", interactiveActivity: null,
+    } });
     expect(unsupported).toMatchObject({ isError: true,
       structuredContent: { code: "unsupported_native_capability", platform: "windows", attempted: false, fallback: false } });
     // A driver without the advertised tool must refuse before native dispatch, even when the runtime is trusted.

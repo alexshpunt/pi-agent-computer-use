@@ -439,7 +439,10 @@ export class ComputerResources {
       error => error instanceof ComputerRequestError, { eligible, observedWindow: options.anchor ? result => {
         const target = result.details.window_ref;
         return target && !result.details.dom ? host.desktopActivityWindow(target) : undefined;
-      } : undefined });
+      } : undefined, caption: result => {
+        const target = result.details.window_ref ?? ref;
+        return target && !result.details.dom ? host.desktopActivityCaption(target, result) : undefined;
+      } });
   }
 
   /** Whether this run has an agent browser with a YOLO debugging port, including one still launching. */

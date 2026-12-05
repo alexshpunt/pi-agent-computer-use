@@ -34,7 +34,7 @@ import { WebError, type WebAction, type WebBrowser, type WebLauncher, type WebLa
 import { ATTACH_APPROVAL_MS } from "./browser-command-line.ts";
 import { derivedPng, pageFramePng } from "./web-capture.ts";
 import type { Derive, PageFrame } from "./web-geometry.ts";
-import type { DesktopAction, DesktopActivity, DesktopActivityStatus } from "./desktop-activity.ts";
+import type { DesktopAction, DesktopActivity, DesktopActivityStatus, DesktopWindowCaption } from "./desktop-activity.ts";
 
 /** Native Windows address. Models use session window references instead. */
 export interface WindowTarget { pid: number; window_id: number }
@@ -246,6 +246,7 @@ interface WindowState { id: string; nativeId: string; kind: "restore" | "managem
 /** The unannotated pixels of a window's latest capture with pixels, kept as the baseline of its next pixel comparison. */
 export interface WindowFrame { observation_id: string; png: Buffer; size: { maxLongEdge: number; scale: number } }
 interface WindowEntry { ref: string; target: WindowTarget; identity: string; owned: boolean; pendingApproval?: boolean; attachingApproval?: boolean; observation?: Observation;
+  desktopCaption?: { epoch: number; title?: string; app?: string };
   visualBounds?: ScreenRect;
   /** Size of the window's latest image capture: points of typed input are in its pixels. Outlives the observation. */
   seen?: { width: number; height: number };
@@ -253,6 +254,12 @@ interface WindowEntry { ref: string; target: WindowTarget; identity: string; own
 interface App { name: string; launch_path?: string; bundle_id?: string; kind?: string }
 /** A watch of a window: its growing sequence, when its clock started, the actions noted in it and how to stop it. */
 interface Watching { window_ref: string; watching: string; sequence?: FrameSequence; started: number; marks: FrameMark[]; stop: AbortController; finished: boolean; done: Promise<FrameSequence> }
+function activityCaptionText(value: unknown, limit: number): string | undefined {
+  if (typeof value !== "string") return;
+  const singleLine = value.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+  return [...singleLine].slice(0, limit).join("").trim() || undefined;
+}
+
 /** A discovery query: `regex:<pattern>` is a case-insensitive regular expression, anything else a case-insensitive substring. */
 export function textMatcher(query?: string): (text: string) => boolean {
   if (!query) return () => true;
@@ -420,6 +427,20 @@ export class ComputerSession {
     if (!entry || !this.allowed(entry) || !/^PiComputerUse\.[a-f\d]{32}:\d+:\d+$/i.test(entry.identity)) return;
     const { pid, window_id } = entry.target;
     return { pid, window_id, identity: entry.identity };
+  }
+
+  /** Use only metadata from an admitted result or discovery of this same window lifetime. */
+  desktopActivityCaption(ref: string, result: ComputerResult): DesktopWindowCaption | undefined {
+    const target = this.desktopActivityWindow(ref);
+    const entry = this.entries.get(ref);
+    const epoch = this.desktopActivity?.metadataEpoch;
+    if (!target || !entry || epoch === undefined) return;
+    const seen = result.details.window_ref === ref && !result.details.dom ? result.details.state : undefined;
+    const cached = entry.desktopCaption?.epoch === epoch ? entry.desktopCaption : undefined;
+    const title = seen && Object.hasOwn(seen, "window_title") ? activityCaptionText(seen.window_title, 120) : cached?.title;
+    const app = seen && Object.hasOwn(seen, "app_name") ? activityCaptionText(seen.app_name, 64) : cached?.app;
+    entry.desktopCaption = { epoch, title, app };
+    return { target, ...(title ? { title } : {}), ...(app ? { app } : {}) };
   }
 
   private overviewSettings(): CuaVisionSettings {
@@ -617,6 +638,7 @@ export class ComputerSession {
         const matches = textMatcher(query);
         const windows = [];
         const owned = [...this.entries.values()].filter(entry => entry.owned);
+        const epoch = this.desktopActivity?.metadataEpoch;
         const nativeWindows = (this.getMode() === "safe" && !owned.length) || (this.scope.launchedOnly && !this.launched.size) ? [] : await this.list(signal);
         for (const native of nativeWindows) {
           if (this.scope.launchedOnly && !this.launched.has(native.pid as number)) continue;
@@ -627,6 +649,8 @@ export class ComputerSession {
             ? known && await this.current(known.ref, signal)
             : await this.register(native as unknown as WindowTarget, signal);
           if (this.getMode() === "safe" && (!entry || !entry.owned)) continue;
+          if (entry && epoch !== undefined && epoch === this.desktopActivity?.metadataEpoch && this.allowed(entry))
+            entry.desktopCaption = { epoch, title: activityCaptionText(native.title, 120), app: activityCaptionText(native.app_name, 64) };
           windows.push({ ...native, ...(entry ? { ...this.addressed(entry, native.virtual_desktop), owned: entry.owned } : { unavailable: this.driver.windowLifetime === false ? `window_lifetime_unavailable: ${this.platform}. Window control is deferred; no reusable-ID substitute.` : "Cannot establish window lifetime identity.",
             source_identity: this.domained(sourceIdentity({ session_id: this.sessionId, pid: native.pid as number, window_id: native.window_id as number }, null, undefined, this.platform)) }) });
         }
@@ -2447,7 +2471,7 @@ export class ComputerSession {
             const typedElement = observed.ui?.elements.find(element => step.element_token ? element.element_token === step.element_token : element.focused);
             const focusedElement = observed.ui?.elements.find(element => element.focused);
             const typedText = ["type_text", "set_value"].includes(step.action)
-              ? !typedElement?.password ? shownTypedText(step.text) : undefined
+              ? typedElement && !typedElement.password ? shownTypedText(step.text) : undefined
               : presentationDetail(step, !batch && step.action !== "timeline" && !!focusedElement && !focusedElement.password);
             let highlight = await notifyWindowObserver(this.observer, entry.target, entry.identity, observed.bounds, signal, mark, undefined, activityAction, undefined, typedText);
             if (signal?.aborted) return finish(this.result("refused", "Cancelled during action mark; input was not dispatched."), "Cancelled during action mark.");

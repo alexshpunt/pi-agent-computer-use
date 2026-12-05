@@ -4,11 +4,11 @@ import { HumanStop } from "../src/human-stop.ts";
 import { VisualSettings } from "../src/native-visuals.ts";
 
 const background = { kind: "type" as const, location: "desktop" as const, delivery: "unknown" as const };
-function fixture(persistent = false, stop?: HumanStop) {
+function fixture(persistent = false, stop?: HumanStop, richStatus = false) {
   const settings = new VisualSettings();
   const activity = new DesktopActivity(settings, () => "Editor agent", stop);
   const send = vi.fn(async (_args: DesktopActivityMessage) => true);
-  const connection = { send, persistent };
+  const connection = { send, persistent, richStatus };
   activity.attach(connection);
   return { settings, activity, connection, send, messages: () => send.mock.calls.map(([message]) => message) };
 }
@@ -196,6 +196,58 @@ describe("Windows desktop activity", () => {
     expect(messages().filter(message => message.operation === "action_end").map(message => [message.id, message.outcome]))
       .toEqual([[2, "unknown"], [3, "refused"], [4, "unknown"], [5, "completed"]]);
     activity.dispose();
+  });
+
+  it("keeps final receipts distinct from verification and projects only approved metadata", async () => {
+    const { activity, messages } = fixture(true, undefined, true);
+    const target = { window_id: 91, pid: 42, identity: "PiComputerUse.0123456789abcdef0123456789abcdef:42:1" };
+    const caption = () => ({ target, title: "Scratch", app: "Editor" });
+    try {
+      await activity.run(background, undefined, async () => ({
+        details: { status: "delivered", verification: { verdict: "satisfied" }, raw: "INTERNAL_INPUT" },
+      }), undefined, { caption });
+      await activity.run({ ...background, kind: "wait" }, undefined, async () => ({
+        details: { status: "observed", verification: { verdict: "satisfied" } },
+      }));
+      await activity.run({ ...background, kind: "wait" }, undefined, async () => ({
+        details: { status: "observed", verification: { verdict: "unknown" } },
+      }));
+      for (const status of ["refused", "unknown", "listed", "observed"]) {
+        await activity.run({ ...background, kind: "read" }, undefined, async () => ({ details: { status } }));
+      }
+      const updates = messages().filter(message => message.operation === "status_update");
+      expect(updates.flatMap(message => message.last_action ? [message.last_action.receipt] : []))
+        .toEqual(["delivered", "verified", "unknown", "refused", "unknown", "listed", "observed"]);
+      expect(updates[1]).toMatchObject({ window_caption: caption(), last_action: { kind: "type", receipt: "delivered" } });
+      expect(updates[1]).not.toHaveProperty("window");
+      expect(JSON.stringify(messages())).not.toContain("INTERNAL_INPUT");
+    } finally { activity.dispose(); }
+  });
+
+  it("does not restore cleared metadata or replace a newer result with an older one", async () => {
+    const { activity, settings, messages } = fixture(true, undefined, true);
+    try {
+      await activity.begin("Inspect");
+      const hold = () => {
+        let release!: () => void, entered!: () => void;
+        const running = new Promise<void>(resolve => { entered = resolve; });
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        const action = activity.run(background, undefined, async () => {
+          entered(); await pending;
+          return { details: { status: "delivered" } };
+        });
+        return { running, async finish() { release(); await action; } };
+      };
+      const older = hold(); await older.running;
+      await activity.run(background, undefined, async () => ({ details: { status: "refused" } }));
+      await older.finish();
+      const revoked = hold(); await revoked.running;
+      settings.clear();
+      await revoked.finish();
+      expect(messages().flatMap(message => message.operation === "status_update" && message.last_action ? [message.sequence] : []))
+        .toEqual([2]);
+      expect(messages()).toContainEqual({ operation: "clear_status", generation: 1, sequence: 3 });
+    } finally { activity.dispose(); }
   });
 
   it("keeps native input usable when start telemetry fails or times out", async () => {

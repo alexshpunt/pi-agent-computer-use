@@ -27,6 +27,7 @@ createInterface({ input: process.stdin }).on("line", line => {
       envelopes: process.env.CUA_DRIVER_MCP_ENVELOPES,
       telemetry: process.env.CUA_DRIVER_RS_TELEMETRY_ENABLED,
       display: process.env.DISPLAY,
+      interactiveActivity: process.env.CUA_DESKTOP_ACTIVITY_INTERACTIVE ?? null,
     } } };
   }
   else throw new Error(`Unexpected fixture request: ${request.method}`);
