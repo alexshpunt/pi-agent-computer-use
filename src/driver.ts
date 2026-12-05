@@ -387,11 +387,13 @@ export class McpDriver implements Driver {
    */
   private driverVariables(): Record<string, string> {
     const label = this.sessionLabel?.()?.replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 28);
+    // Startup verifies the shipped bundle before passing the interactive HUD opt-in to it.
+    const shippedWindows = this.bundledWindows && this.config.bundled?.source === shippedRuntime.source;
+    const experimentalOverride = this.config.driverOverride && process.env.CUA_DESKTOP_ACTIVITY_INTERACTIVE === "1";
     return { CUA_DRIVER_RS_TELEMETRY_ENABLED: "false", CUA_DRIVER_RS_UPDATE_CHECK: "false",
       ...(this.envelopes ? { CUA_DRIVER_MCP_ENVELOPES: "1" } : {}), DO_NOT_TRACK: "1",
       ...(this.desktopActivity ? { CUA_DESKTOP_ACTIVITY: "1", CUA_PERSISTENT_DESKTOP_CURSOR: "1" } : {}),
-      ...(this.desktopActivity && this.config.driverOverride && process.env.CUA_DESKTOP_ACTIVITY_INTERACTIVE === "1"
-        ? { CUA_DESKTOP_ACTIVITY_INTERACTIVE: "1" } : {}),
+      ...(this.desktopActivity && (shippedWindows || experimentalOverride) ? { CUA_DESKTOP_ACTIVITY_INTERACTIVE: "1" } : {}),
       CUA_ESCAPE_STOP: this.config.escapeStop === false ? "0" : "1", CUA_FOCUS_RETURN: "1", CUA_SHARED_INPUT_LOCK: "1", ...(label ? { CUA_SESSION_LABEL: label } : {}),
       CUA_DRIVER_ALLOW_DEBUGGING_LAUNCH: "1" };
   }
