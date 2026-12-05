@@ -2,7 +2,7 @@ import { expect, test, vi } from "vitest";
 import sharp from "sharp";
 import { computerSource } from "../src/computer-address.ts";
 import { ComputerResources, requireComputerAddress } from "../src/computer-resources.ts";
-import { clickPlan, dragPlan, pressPlan, scrollPlan, typePlan } from "../src/computer-tools.ts";
+import { clickPlan, dragPlan, pressPlan, scrollPlan, timelinePlan, typePlan } from "../src/computer-tools.ts";
 import { actionOutcome } from "../src/computer-renderers.ts";
 import { computerAction, computerEffect, presentComputerResult } from "../src/provider.ts";
 import { ComputerSession, type ComputerMode, type Content, type Driver, type DriverResult } from "../src/session.ts";
@@ -129,6 +129,37 @@ test("desktop discovery starts activity and live Read or Open supplies the windo
     expect((await f.resources.read(viewport, cwd))?.details.status).toBe("observed");
     expect(messages.at(-1)).toMatchObject({ operation: "status_update", generation: 2, sequence: 2, window: { window_id: 92, identity: marker } });
     expect(f.captures()).toHaveLength(4);
+  } finally { publisher.dispose(); }
+});
+
+test("a native input timeline restarts desktop activity without claiming a pointer receipt", async () => {
+  const f = await fixture("windows");
+  const publisher = new DesktopActivity(new VisualSettings(), () => "Scratch");
+  const messages: DesktopActivityMessage[] = [];
+  f.driver.desktopActivity = publisher;
+  const connection = { persistent: true, async send(message: DesktopActivityMessage) { messages.push(message); return true; } };
+  publisher.attach(connection);
+  const native = vi.mocked(f.driver.call);
+  const original = native.getMockImplementation()!;
+  const correlations: (number | undefined)[] = [];
+  native.mockImplementation(async (name, args, signal) => {
+    if (name !== "input_timeline") return original(name, args, signal);
+    correlations.push(publisher.id(connection));
+    return { content: [], structuredContent: { effect: "confirmed" } };
+  });
+  try {
+    await f.read();
+    expect(await publisher.begin("First desktop task")).toBe("begun");
+    expect(await f.resources.endDesktopActivity("local")).toBe("ended");
+    messages.length = 0;
+    const plan = timelinePlan({ window: f.window.source, events: [
+      { at_ms: 0, type: "key_down", key: "Up" }, { at_ms: 10, type: "key_up", key: "Up" },
+    ] });
+    expect((await f.resources.input(f.window, cwd, plan)).details.status).toBe("delivered");
+    expect(messages).toContainEqual({ operation: "begin", generation: 2, intent: "Working on the desktop" });
+    const admitted = messages.find(message => message.operation === "action_start");
+    expect(admitted).toMatchObject({ kind: "other", location: "desktop" });
+    expect(correlations).toEqual([admitted!.id]);
   } finally { publisher.dispose(); }
 });
 

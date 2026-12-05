@@ -1224,7 +1224,7 @@ export class ComputerResources {
     const window = address.ref;
     const runStep = (step: InputPlan) => this.activity(address, place, activityKind(step.label), signal,
       () => this.inputStep(window, session, step, cwd, signal, viewport),
-      usesPage(step, session.isBrowserWindow(window), !!viewport) ? "page" : "native");
+      usesPage(step, session.isBrowserWindow(window), !!viewport) ? "page" : "native", false, { eligible: true });
     const started = performance.now();
     // The first step spends native hints. Bind a unique continuation before changing the first target.
     let follow = plan.then;
