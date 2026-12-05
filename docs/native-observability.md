@@ -14,7 +14,7 @@ Open `/computer-settings` to view the current settings and choose a visual prese
 
 The panel also controls individual categories, opacity, quality and reduced motion.
 
-Action cards show available key combinations and pointer details. Printable keys are shown only when a native observation identifies a non-password focused element; otherwise they are omitted unless part of a non-text shortcut. `keyboard` and `typed_text` must both be on for keyboard details and typed text. Text going into a field that UI Automation reports as a password is never sent to the renderer. Pointer and scroll details follow their respective visual settings. Control characters show as spaces, and only the last 200 characters are sent.
+Action cards show available key combinations and pointer details. Printable keys are shown only when a native observation identifies a non-password focused element; otherwise they are omitted unless part of a non-text shortcut. `keyboard` and `typed_text` must both be on for keyboard details and typed text. Typed text is sent only when the observed target or focused field is known and is not reported as a password field. Pointer and scroll details follow their respective visual settings. Control characters show as spaces, and only the last 200 characters are sent.
 
 `opacity` is 0..1. `quality` is `performance`, `balanced` or `high`. Scoped visual preferences override older session-branch preferences. Where no scoped value exists, navigating to another branch restores that branch's preference. Visual settings do not change Safe/YOLO, capture sizing, input delivery or permission checks.
 
@@ -30,6 +30,14 @@ The first eligible native desktop operation starts activity without `computer_se
 
 After two minutes without eligible activity the cursor fades and shows “inactive”. It disappears at ten minutes, at `computer_session end` or when Pi's driver connection closes. Other agents' cursors return when the next renderer takes over. Restart older driver peers on the same desktop when upgrading; an older elected renderer still draws the older HUD.
 
+### Persistent status cards and desktop activity list
+
+On a driver that supports persistent cards, clicking an agent’s cursor or label expands its card; clicking again collapses it. The card shows the session name and Pi PID, known native window title and app, the final action receipt and time since activity. `Delivered` describes input delivery, not an application effect. Only a satisfied explicit wait can report `Verified`. Missing window metadata is left blank rather than fetched by another capture.
+
+Turn on **Desktop activity list** to see agents working, inactive or recently ended. Drag the translucent list by its header and use the chevron to collapse it. The list’s monitor-relative position and collapsed state survive a restart. Positions are restored within the current monitor work area. No card content is saved with the list.
+
+If interaction is unavailable, the Windows renderer shows the status without interactive controls. Persistent cards do not show thumbnails yet. They can still show permitted details of a delivered action, on the expanded card or alongside the collapsed label. These details expire like transient visuals. When this card owns the agent’s cursor, no separate transient card opens.
+
 ### Transient cards
 
 A card stays on screen until the next card replaces it, so consecutive actions do not blink. A card that nothing replaces stays about two seconds and fades out over 500 ms. A clear, a settings change or the end of the session hides it at once.
@@ -44,7 +52,7 @@ A preview does not establish that arbitrary Codemode forwarded that image or tha
 
 ## Safety contract
 
-Native presentation must be input-transparent, non-activating and protected from capture. It must not move the operating system cursor merely to animate. Input execution and visual playback have separate clocks: rendering and visual travel must not delay dispatch, while intentional typing, drag and system input timing stays intact.
+Native presentation must be non-activating and protected from capture. Decoration and transparent regions pass human clicks through. When a native desktop action owns the input turn, the shared list and agent cards are made click-through too. If the driver cannot establish that the HUD has yielded, it refuses the action without sending input. It must not move the operating system cursor merely to animate. Input execution and visual playback have separate clocks: rendering and visual travel must not delay dispatch, while intentional typing, drag and system input timing stays intact.
 
 Window outlines and previews carry the existing HWND/PID lifetime identity and physical source bounds. The native renderer must revalidate them and hide stale drawings after movement, resize, minimize, closure or handle reuse. The persistent cursor is not a window outline or preview; it can keep a previously verified desktop point without using the old HWND. Selected displays use their exact native monitor bounds, including negative desktop origins. Ambiguous geometry never becomes a guessed rectangle or point.
 
@@ -62,4 +70,4 @@ The worker falls back to Chrome's own screenshot, which can flash, when the deri
 
 Use the exact source and file hashes in [the runtime pins](bundled-runtime.md). Before shipping a native visual runtime, check a real Windows desktop for focus and hit testing, capture exclusion, source changes, multi-monitor geometry, concurrent sessions, reduced motion, cancellation and cleanup. Measure input latency independently of animation and bound idle/active resource use. Keep private desktop recordings in ignored local artifacts.
 
-The [persistent desktop activity proposal](persistent-desktop-activity.md) maps the original renderer and specifies the remaining interactive cards and previews.
+The [persistent desktop activity proposal](persistent-desktop-activity.md) maps the original renderer and specifies the remaining thumbnail work.
