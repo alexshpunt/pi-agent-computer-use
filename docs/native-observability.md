@@ -8,7 +8,7 @@ A driver without these capabilities keeps the legacy cursor behavior described i
 
 Open `/computer-settings` to view the current settings and choose a visual preset:
 
-- `off` disables presentation and discards pending previews.
+- `off` hides transient visuals and the persistent cursor, and discards pending previews. The separately enabled desktop panel and window outlines keep their settings.
 - `subtle` keeps activity cues and disables previews by default.
 - `full` enables previews by default.
 
@@ -22,7 +22,15 @@ The panel controls screenshot size, scale, hints and guides for future captures.
 
 ## What a cue means
 
-The agent cursor carries a label: the Pi session's name, or the project folder's name while the session has none. The adapter passes it to the driver process as `CUA_SESSION_LABEL` when the process starts; renaming the session takes effect with the next driver process.
+### Persistent desktop cursor
+
+On the interactive Windows desktop, a driver advertising `agent_desktop_activity.status_update` gives one desktop renderer ownership of the agent's cursor. **Labelled agent cursors** is on by default for this driver. Turning it off hides the cursor without revealing another one. Drivers without this capability keep their existing transient cursor and opt-in HUD point.
+
+The first eligible native desktop operation starts activity without `computer_session begin`. An explicit begin can supply or update the intent. The cursor carries the Pi session's name, or the project folder's name while the session has none. Before the first confirmed pointer action, it follows the centre of the last window the agent opened or read live. If that window is minimized, closed or otherwise no longer valid, the cursor keeps its last verified point within the available work area. A delivered click, drag or coordinate scroll moves it to the exact confirmed native point while that display is available. The cursor stays above ordinary and topmost application windows without taking focus. It does not appear on the UAC or lock-screen desktop. Refused or unknown input leaves it in place. A native input timeline counts as activity without setting a resting point. Browser-page actions, guest-desktop actions and cached observations do not keep it alive.
+
+After two minutes without eligible activity the cursor fades and shows “inactive”. It disappears at ten minutes, at `computer_session end` or when Pi's driver connection closes. Other agents' cursors return when the next renderer takes over. Restart older driver peers on the same desktop when upgrading; an older elected renderer still draws the older HUD.
+
+### Transient cards
 
 A card stays on screen until the next card replaces it, so consecutive actions do not blink. A card that nothing replaces stays about two seconds and fades out over 500 ms. A clear, a settings change or the end of the session hides it at once.
 
@@ -38,7 +46,7 @@ A preview does not establish that arbitrary Codemode forwarded that image or tha
 
 Native presentation must be input-transparent, non-activating and protected from capture. It must not move the operating system cursor merely to animate. Input execution and visual playback have separate clocks: rendering and visual travel must not delay dispatch, while intentional typing, drag and system input timing stays intact.
 
-Window events carry the existing HWND/PID lifetime identity and physical source bounds. The native renderer must revalidate them and hide stale drawings after movement, resize, minimize, closure or handle reuse. Selected displays use their exact native monitor bounds, including negative desktop origins. Ambiguous geometry never becomes a guessed rectangle or point.
+Window outlines and previews carry the existing HWND/PID lifetime identity and physical source bounds. The native renderer must revalidate them and hide stale drawings after movement, resize, minimize, closure or handle reuse. The persistent cursor is not a window outline or preview; it can keep a previously verified desktop point without using the old HWND. Selected displays use their exact native monitor bounds, including negative desktop origins. Ambiguous geometry never becomes a guessed rectangle or point.
 
 The adapter admits one native request at a time and retains one replaceable pending activity. Pending activity expires after 250 ms; preview transport accepts only bounded PNG/JPEG payloads. Cancellation and mode changes revoke older generations. A cancellation of an old operation cannot clear a newer one. Capture companions disable their own presentation.
 
@@ -54,4 +62,4 @@ The worker falls back to Chrome's own screenshot, which can flash, when the deri
 
 Use the exact source and file hashes in [the runtime pins](bundled-runtime.md). Before shipping a native visual runtime, check a real Windows desktop for focus and hit testing, capture exclusion, source changes, multi-monitor geometry, concurrent sessions, reduced motion, cancellation and cleanup. Measure input latency independently of animation and bound idle/active resource use. Keep private desktop recordings in ignored local artifacts.
 
-The [persistent desktop activity proposal](persistent-desktop-activity.md) maps the current renderer and specifies persistent, interactive cursors and cards.
+The [persistent desktop activity proposal](persistent-desktop-activity.md) maps the original renderer and specifies the remaining interactive cards and previews.

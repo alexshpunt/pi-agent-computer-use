@@ -11,7 +11,7 @@ export interface VisualOptions extends Record<DesktopActivitySetting, boolean> {
 }
 const defaults = (): VisualOptions => ({ preset: "full", observations: true, previews: true, pointer: true,
   scroll_drag: true, keyboard: true, typed_text: true, opacity: 0.8, quality: "balanced", reduced_motion: false,
-  activity_panel: false, activity_outlines: false, activity_cursors: false });
+  activity_panel: false, activity_outlines: false, activity_cursors: true });
 /** The settings the native renderer takes; whether typed text is sent at all is decided here. */
 export function nativeVisualOptions(options: VisualOptions): Record<string, unknown> {
   const { typed_text: _typed, activity_panel: _panel, activity_outlines: _outlines, activity_cursors: _cursors, ...native } = options;
@@ -22,10 +22,14 @@ export class VisualSettings {
   private value = defaults();
   private listeners = new Set<(value: VisualOptions) => void>();
   private revokers = new Set<() => void>();
+  private cursorOverride?: boolean;
   current(): VisualOptions { return { ...this.value }; }
-  update(patch: Partial<VisualOptions>): VisualOptions { return this.apply(patch, this.value); }
-  restore(patch: Partial<VisualOptions>): VisualOptions { return this.apply(patch, defaults()); }
-  private apply(patch: Partial<VisualOptions>, base: VisualOptions): VisualOptions {
+  desktopCursorPreference(): boolean | undefined { return this.cursorOverride; }
+  update(patch: Partial<VisualOptions>): VisualOptions {
+    return this.apply(patch, this.value, patch.activity_cursors ?? this.cursorOverride);
+  }
+  restore(patch: Partial<VisualOptions>): VisualOptions { return this.apply(patch, defaults(), patch.activity_cursors); }
+  private apply(patch: Partial<VisualOptions>, base: VisualOptions, cursorOverride?: boolean): VisualOptions {
     if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.keys(patch).some(k => !Object.hasOwn(base, k))) throw Error("Unknown visual setting.");
     const next = { ...base, ...patch };
     if (!["off", "subtle", "full"].includes(next.preset) || !["performance", "balanced", "high"].includes(next.quality) ||
@@ -35,6 +39,7 @@ export class VisualSettings {
       throw Error("Invalid visual settings.");
     if (patch.preset === "subtle" && patch.previews === undefined) next.previews = false;
     if (patch.preset === "full" && patch.previews === undefined) next.previews = true;
+    this.cursorOverride = cursorOverride;
     this.value = next;
     for (const listener of this.listeners) listener(this.current());
     return this.current();

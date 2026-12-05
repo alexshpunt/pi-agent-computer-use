@@ -2,10 +2,12 @@ import { expect, test, vi } from "vitest";
 import sharp from "sharp";
 import { computerSource } from "../src/computer-address.ts";
 import { ComputerResources, requireComputerAddress } from "../src/computer-resources.ts";
-import { clickPlan, dragPlan, pressPlan, scrollPlan, typePlan } from "../src/computer-tools.ts";
+import { clickPlan, dragPlan, pressPlan, scrollPlan, timelinePlan, typePlan } from "../src/computer-tools.ts";
 import { actionOutcome } from "../src/computer-renderers.ts";
 import { computerAction, computerEffect, presentComputerResult } from "../src/provider.ts";
 import { ComputerSession, type ComputerMode, type Content, type Driver, type DriverResult } from "../src/session.ts";
+import { DesktopActivity, type DesktopActivityMessage } from "../src/desktop-activity.ts";
+import { VisualSettings } from "../src/native-visuals.ts";
 
 const cwd = "/synthetic-computer-fixture";
 const address = requireComputerAddress;
@@ -40,7 +42,7 @@ async function fixture(platform?: Driver["platform"]) {
     }),
   };
   const session = new ComputerSession(driver, () => mode);
-  const resources = new ComputerResources(async () => session, async () => session.close());
+  const resources = new ComputerResources(async () => session, async () => session.close(), undefined, undefined, () => mode);
   const listed = await session.windows();
   const ref = (listed.details.state!.windows as { window_ref: string }[])[0].window_ref;
   const window = address(computerSource("window", ref));
@@ -58,6 +60,153 @@ async function fixture(platform?: Driver["platform"]) {
     setOutcome(value: typeof outcome) { outcome = value; }, afterInput(value: () => void) { afterInput = value; },
     setBounds(value: typeof liveBounds) { liveBounds = value; } };
 }
+
+test("desktop discovery starts activity and live Read or Open supplies the window anchor", async () => {
+  const f = await fixture("windows");
+  const marker = "PiComputerUse.0123456789abcdef0123456789abcdef:42:1";
+  f.setLifetime(marker);
+  const publisher = new DesktopActivity(new VisualSettings(), () => "Scratch");
+  const messages: DesktopActivityMessage[] = [];
+  f.driver.desktopActivity = publisher;
+  f.driver.connectDesktopActivity = async () => {
+    if (!publisher.persistent) publisher.attach({ persistent: true, async send(message) { messages.push(message); return true; } });
+    return true;
+  };
+  try {
+    expect((await f.resources.read(address("computer:session"), cwd))).toBeUndefined();
+    expect(messages).toEqual([]);
+    const discovered = await f.resources.search(address("computer:machine/local/windows"), cwd, "");
+    expect(discovered.details.status).toBe("listed");
+    const [{ window_ref }] = discovered.details.state!.windows as { window_ref: string }[];
+    expect(messages.map(message => message.operation)).toEqual(["configure", "begin", "status_update", "action_start", "action_end"]);
+    expect(f.captures()).toHaveLength(0);
+
+    const opened = address(computerSource("window", window_ref));
+    const read = await f.resources.read(opened, cwd, ["ui"]);
+    expect(read?.details.status).toBe("observed");
+    const observed = messages.at(-1);
+    expect(observed).toEqual({ operation: "status_update", generation: 1, sequence: 2, name: "Scratch",
+      pi_pid: process.pid, window: { window_id: 91, pid: 42, identity: marker } });
+    const cached = address(computerSource("observation", read!.details.observation_id!));
+    expect((await f.resources.read(cached, cwd, ["ui"]))?.details.status).toBe("observed");
+    expect(messages.at(-1)).toBe(observed);
+    expect(f.captures()).toHaveLength(1);
+
+    const native = vi.mocked(f.driver.call);
+    const original = native.getMockImplementation()!;
+    let launched = false;
+    native.mockImplementation(async (name, args, signal) => {
+      if (name === "launch_app") {
+        launched = true;
+        return { content: [], structuredContent: { pid: 42 } };
+      }
+      if (name === "list_windows" && launched)
+        return { content: [], structuredContent: { windows: [{ pid: 42, window_id: 91 }, { pid: 42, window_id: 92 }] } };
+      if (name === "get_window_status") return { content: [], structuredContent: {
+        ...args, state_id: "fixture-state", minimized: false, visible: true,
+        foreground_at_target: false, keyboard_focus_at_target: false,
+      } };
+      const result = await original(name, args, signal);
+      return name === "get_window_state" && args.window_id === 92
+        ? { ...result, structuredContent: { ...result.structuredContent, window_id: 92 } } : result;
+    });
+    const launch = await f.resources.perform(address("computer:machine/local"), cwd,
+      JSON.stringify({ action: "open", path: "C:\\Fixture\\Owned.exe", args: [] }));
+    expect(launch.details.status).toBe("observed");
+    expect(messages.at(-1)).toEqual({ operation: "status_update", generation: 1, sequence: 3, name: "Scratch",
+      pi_pid: process.pid, window: { window_id: 92, pid: 42, identity: marker } });
+    expect(f.captures()).toHaveLength(2);
+
+    f.driver.windowRestore = true;
+    expect((await f.resources.read(opened, cwd, ["state"]))?.details.status).toBe("observed");
+    expect(messages.at(-1)).toMatchObject({ operation: "status_update", sequence: 4, window: { window_id: 91, identity: marker } });
+    expect(f.captures()).toHaveLength(2);
+
+    const viewport = address(computerSource("window", launch.details.window_ref!) + "/detail");
+    expect((await f.resources.view(viewport, cwd, { x: 10, y: 10, width: 40, height: 20 })).details.status).toBe("observed");
+    expect(messages.at(-1)).toMatchObject({ operation: "status_update", sequence: 5, window: { window_id: 92, identity: marker } });
+    await publisher.end("completed");
+    expect((await f.resources.read(viewport, cwd))?.details.status).toBe("observed");
+    expect(messages.at(-1)).toMatchObject({ operation: "status_update", generation: 2, sequence: 2, window: { window_id: 92, identity: marker } });
+    expect(f.captures()).toHaveLength(4);
+  } finally { publisher.dispose(); }
+});
+
+test("a native input timeline restarts desktop activity without claiming a pointer receipt", async () => {
+  const f = await fixture("windows");
+  const publisher = new DesktopActivity(new VisualSettings(), () => "Scratch");
+  const messages: DesktopActivityMessage[] = [];
+  f.driver.desktopActivity = publisher;
+  const connection = { persistent: true, async send(message: DesktopActivityMessage) { messages.push(message); return true; } };
+  publisher.attach(connection);
+  const native = vi.mocked(f.driver.call);
+  const original = native.getMockImplementation()!;
+  const correlations: (number | undefined)[] = [];
+  native.mockImplementation(async (name, args, signal) => {
+    if (name !== "input_timeline") return original(name, args, signal);
+    correlations.push(publisher.id(connection));
+    return { content: [], structuredContent: { effect: "confirmed" } };
+  });
+  try {
+    await f.read();
+    expect(await publisher.begin("First desktop task")).toBe("begun");
+    expect(await f.resources.endDesktopActivity("local")).toBe("ended");
+    messages.length = 0;
+    const plan = timelinePlan({ window: f.window.source, events: [
+      { at_ms: 0, type: "key_down", key: "Up" }, { at_ms: 10, type: "key_up", key: "Up" },
+    ] });
+    expect((await f.resources.input(f.window, cwd, plan)).details.status).toBe("delivered");
+    expect(messages).toContainEqual({ operation: "begin", generation: 2, intent: "Working on the desktop" });
+    const admitted = messages.find(message => message.operation === "action_start");
+    expect(admitted).toMatchObject({ kind: "other", location: "desktop" });
+    expect(correlations).toEqual([admitted!.id]);
+  } finally { publisher.dispose(); }
+});
+
+test("Safe-mode path launch refuses before using the presentation connection", async () => {
+  const f = await fixture("windows");
+  const publisher = new DesktopActivity(new VisualSettings(), () => "Scratch");
+  f.driver.desktopActivity = publisher;
+  f.driver.connectDesktopActivity = vi.fn(async () => true);
+  f.setMode("safe");
+  try {
+    const result = await f.resources.perform(address("computer:machine/local"), cwd,
+      JSON.stringify({ action: "open", path: "C:\\Fixture\\Owned.exe", args: [] }));
+    expect(result.details.status).toBe("refused");
+    expect(f.driver.connectDesktopActivity).not.toHaveBeenCalled();
+    expect(f.driver.call).not.toHaveBeenCalledWith("launch_app", expect.anything(), expect.anything());
+  } finally { publisher.dispose(); }
+});
+
+test("display discovery starts desktop activity only when it can run", async () => {
+  const f = await fixture("windows");
+  const publisher = new DesktopActivity(new VisualSettings(), () => "Scratch");
+  const messages: DesktopActivityMessage[] = [];
+  f.driver.desktopActivity = publisher;
+  f.driver.selectedDisplays = true;
+  f.driver.connectDesktopActivity = vi.fn(async () => {
+    publisher.attach({ persistent: true, async send(message) { messages.push(message); return true; } });
+    return true;
+  });
+  const native = vi.mocked(f.driver.call);
+  const original = native.getMockImplementation()!;
+  native.mockImplementation(async (name, args, signal) => name === "list_displays" ? { content: [], structuredContent: {
+    platform: "windows", topology_id: "fixture-topology", displays: [{ display_id: "fixture-display", monitor_handle: "0x10001",
+      monitor_device_paths: [], bounds: { x: 0, y: 0, width: 500, height: 320 }, work_area: { x: 0, y: 0, width: 500, height: 300 },
+      primary: true, scale_factor: 1, dpi: null }],
+  } } : original(name, args, signal));
+  try {
+    const displays = address("computer:machine/local/displays");
+    f.setMode("safe");
+    expect((await f.resources.read(displays, cwd))?.details.status).toBe("refused");
+    expect(f.driver.connectDesktopActivity).not.toHaveBeenCalled();
+    f.setMode("yolo");
+    expect((await f.resources.read(displays, cwd))?.details.status).toBe("listed");
+    expect(messages.map(message => message.operation)).toEqual(["configure", "begin", "status_update", "action_start", "action_end"]);
+    expect(messages.filter(message => "window" in message)).toEqual([]);
+    expect(f.captures()).toHaveLength(0);
+  } finally { publisher.dispose(); }
+});
 
 test("uncertain YOLO profile cleanup remains a Safe-mode blocker after session release", async () => {
   const f = await fixture();

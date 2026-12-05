@@ -107,6 +107,7 @@ export interface Driver {
   visuals?: WindowObserver;
   desktopActivity?: DesktopActivity;
   beginDesktopActivity?(intent: string, signal?: AbortSignal): Promise<DesktopActivityStatus>;
+  connectDesktopActivity?(signal?: AbortSignal): Promise<boolean>;
   call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<DriverResult>;
   identity(target: WindowTarget, create: boolean, signal?: AbortSignal): Promise<string | undefined>;
   /**
@@ -409,10 +410,14 @@ export class ComputerSession {
     return this.queue(async () => this.driver.beginDesktopActivity?.(intent, signal) ?? "unsupported");
   }
 
+  connectDesktopActivity(signal?: AbortSignal): Promise<boolean> {
+    return this.driver.connectDesktopActivity?.(signal) ?? Promise.resolve(false);
+  }
+
   /** A display-only hint. Native validates this marker and the current window before drawing it. */
   desktopActivityWindow(ref: string): DesktopAction["window"] {
     const entry = this.entries.get(ref);
-    if (!entry || !/^PiComputerUse\.[a-f\d]{32}:\d+:\d+$/i.test(entry.identity)) return;
+    if (!entry || !this.allowed(entry) || !/^PiComputerUse\.[a-f\d]{32}:\d+:\d+$/i.test(entry.identity)) return;
     const { pid, window_id } = entry.target;
     return { pid, window_id, identity: entry.identity };
   }

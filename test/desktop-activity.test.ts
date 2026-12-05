@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { DesktopActivity, type DesktopActivityMessage } from "../src/desktop-activity.ts";
+import { HumanStop } from "../src/human-stop.ts";
 import { VisualSettings } from "../src/native-visuals.ts";
 
 const background = { kind: "type" as const, location: "desktop" as const, delivery: "unknown" as const };
-function fixture() {
+function fixture(persistent = false, stop?: HumanStop) {
   const settings = new VisualSettings();
-  const activity = new DesktopActivity(settings, () => "Editor agent");
+  const activity = new DesktopActivity(settings, () => "Editor agent", stop);
   const send = vi.fn(async (_args: DesktopActivityMessage) => true);
-  const connection = { send };
+  const connection = { send, persistent };
   activity.attach(connection);
   return { settings, activity, connection, send, messages: () => send.mock.calls.map(([message]) => message) };
 }
@@ -92,6 +93,44 @@ describe("Windows desktop activity", () => {
     activity.dispose();
   });
 
+  it("hides the persistent cursor with the off preset and restores the cursor preference afterwards", async () => {
+    const { settings, activity, messages } = fixture(true);
+    settings.update({ preset: "off", activity_panel: true });
+    try {
+      await activity.begin("Review layout");
+      expect(messages()[0]).toMatchObject({ operation: "configure", panel: true, point: false });
+      settings.update({ preset: "subtle" });
+      expect(messages().at(-1)).toMatchObject({ operation: "configure", panel: true, point: true });
+      settings.update({ activity_cursors: false });
+      expect(messages().at(-1)).toMatchObject({ operation: "configure", panel: true, point: false });
+      expect(activity.active).toBe(true);
+    } finally { activity.dispose(); }
+  });
+
+  it("retires the cursor on human stop and blocks implicit activity until resume", async () => {
+    const stop = new HumanStop();
+    const { activity, messages, connection } = fixture(true, stop);
+    const run = vi.fn(async () => {
+      expect(activity.id(connection)).toBeUndefined();
+      return { details: { status: "refused" } };
+    });
+    try {
+      await activity.begin("Read the fixture");
+      stop.stop();
+      expect(await activity.end("interrupted")).toBe("ended");
+      const count = messages().length;
+      expect((await activity.run(background, undefined, run)).details.status).toBe("refused");
+      expect(run).toHaveBeenCalledOnce();
+      expect(messages()).toHaveLength(count);
+      stop.resume();
+      await activity.run(background, undefined, async () => {
+        expect(activity.id(connection)).toBeDefined();
+        return { details: { status: "delivered" } };
+      });
+      expect(messages().slice(count)).toContainEqual({ operation: "begin", generation: 2, intent: "Working on the desktop" });
+    } finally { activity.dispose(); }
+  });
+
   it("does not correlate or cancel a new session from a previous session's running action", async () => {
     const { activity, connection } = fixture();
     const controller = new AbortController();
@@ -114,6 +153,48 @@ describe("Windows desktop activity", () => {
     release();
     await old;
     expect(activity.active).toBe(true);
+    activity.dispose();
+  });
+
+  it("does not start or refresh a persistent session for guest, page, or cached work", async () => {
+    const { activity, messages, connection } = fixture(true);
+    for (const location of ["browser", "separate_desktop", "desktop"] as const) {
+      await activity.run({ ...background, location }, undefined, async () => {
+        expect(activity.id(connection)).toBeUndefined();
+        return undefined;
+      }, undefined, { eligible: location !== "desktop" });
+    }
+    expect(messages()).toEqual([]);
+    await activity.run(background, undefined, async () => ({ details: { status: "delivered" } }));
+    const count = messages().length;
+    await activity.run({ ...background, location: "browser" }, undefined, async () => undefined);
+    expect(messages()).toHaveLength(count);
+    activity.dispose();
+  });
+
+  it("drops late results across explicit end and publishes only delivery-confirmed pointer outcomes", async () => {
+    const { activity, messages } = fixture(true);
+    const click = { ...background, kind: "click" as const };
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let enter!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const old = activity.run(click, undefined, async () => {
+      enter();
+      await held;
+      return { details: { status: "delivered" } };
+    });
+    await entered;
+    expect(await activity.begin("Inspect the form")).toBe("active");
+    expect(messages().at(-1)).toMatchObject({ operation: "status_update", generation: 1, sequence: 2, intent: "Inspect the form" });
+    await activity.end("completed");
+    for (const status of ["unknown", "refused", "observed", "delivered"])
+      await activity.run(click, undefined, async () => ({ details: { status } }));
+    release();
+    await old;
+    expect(messages().filter(message => message.operation === "begin").map(message => message.generation)).toEqual([1, 2]);
+    expect(messages().filter(message => message.operation === "action_end").map(message => [message.id, message.outcome]))
+      .toEqual([[2, "unknown"], [3, "refused"], [4, "unknown"], [5, "completed"]]);
     activity.dispose();
   });
 
