@@ -1627,7 +1627,7 @@ export class ComputerSession {
     if (!this.allowed(entry) || signal?.aborted) { entry.observation = undefined; entry.detail = undefined; return this.result("refused", "Observation revoked or cancelled during annotation; pixels withheld."); }
     highlight = quiet || deferPresentation ? undefined : await notifyWindowObserver(this.observer, entry.target, entry.identity, state.window_bounds, signal, undefined, rendered.image);
     if (!this.allowed(entry) || signal?.aborted) { entry.observation = undefined; entry.detail = undefined; return this.result("refused", "Observation revoked or cancelled; pixels withheld."); }
-    if (hasUi && this.host && !entry.web && hasPreviewCoverage(state, !!query))
+    if (rendered.image.type === "image" && hasUi && this.host && !entry.web && hasPreviewCoverage(state, !!query))
       markPreview(rendered.image, entry.ref);
     const metadata = this.imageMetadata([rendered.image], state, settings);
     const message = hasUi
