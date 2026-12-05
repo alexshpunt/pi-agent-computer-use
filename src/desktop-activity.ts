@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { HumanStop } from "./human-stop.ts";
 import type { VisualOptions, VisualSettings } from "./native-visuals.ts";
 
 export type ActivityKind = "read" | "wait" | "click" | "drag" | "scroll" | "move_pointer" | "type" | "key" |
@@ -46,7 +47,8 @@ export class DesktopActivity {
   private next = 0;
   private readonly unsubscribe: () => void;
 
-  constructor(private readonly settings: VisualSettings, private readonly label: () => string | undefined) {
+  constructor(private readonly settings: VisualSettings, private readonly label: () => string | undefined,
+    private readonly humanStop?: HumanStop) {
     this.unsubscribe = settings.subscribe(options => {
       const state = this.state;
       if (state?.configuration) void this.configure(state, options);
@@ -61,7 +63,7 @@ export class DesktopActivity {
   dispose(): void { this.state = undefined; this.unsubscribe(); }
 
   private async send(state: State, message: DesktopActivityMessage, timeout: number): Promise<boolean> {
-    if (state !== this.state) return false;
+    if (state !== this.state || (this.humanStop?.stopped && message.operation !== "end")) return false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
@@ -77,9 +79,9 @@ export class DesktopActivity {
   }
 
   private configure(state: State, options: VisualOptions): Promise<boolean> {
-    const { activity_panel: panel, activity_outlines: outline, activity_cursors } = options;
+    const { activity_panel: panel, activity_outlines: outline, activity_cursors, preset } = options;
     // Keep the legacy point badge opt-in when an older driver owns its own cursor.
-    const point = state.connection.persistent ? activity_cursors : this.settings.desktopCursorPreference() ?? false;
+    const point = state.connection.persistent ? preset !== "off" && activity_cursors : this.settings.desktopCursorPreference() ?? false;
     // The legacy HUD clips from the right, so the PID precedes a long name.
     const prefix = `Pi ${process.pid} · `;
     const label = prefix + [...this.displayName()].slice(0, 48 - prefix.length).join("");
@@ -105,7 +107,7 @@ export class DesktopActivity {
 
   async begin(intent: string, signal?: AbortSignal): Promise<DesktopActivityStatus> {
     const state = this.state;
-    if (!state || signal?.aborted || state.phase === "ending") return "unavailable";
+    if (!state || signal?.aborted || this.humanStop?.stopped || state.phase === "ending") return "unavailable";
     if (state.phase === "beginning" && !state.connection.persistent) return "active";
     if (state.beginning) await state.beginning;
     if (this.state !== state || signal?.aborted) return "unavailable";
@@ -168,7 +170,7 @@ export class DesktopActivity {
       eligible?: boolean; observedWindow?: (result: NonNullable<T>) => DesktopAction["window"];
     } = {}): Promise<T> {
     const state = this.state;
-    if (!state || signal?.aborted) return context.exit(run);
+    if (!state || signal?.aborted || this.humanStop?.stopped) return context.exit(run);
     if (state.connection.persistent) {
       if (action.location !== "desktop" || options.eligible === false) return context.exit(run);
       if (state.beginning) await state.beginning;

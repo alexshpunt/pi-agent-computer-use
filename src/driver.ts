@@ -214,7 +214,8 @@ export class McpDriver implements Driver {
     private readonly visualSettings = new VisualSettings(), humanStop?: HumanStop, private readonly sessionLabel?: () => string | undefined,
     observeDesktop = true) {
     if (!config.endpoint) this.humanStop = humanStop;
-    if (observeDesktop && !config.endpoint && this.platform === "windows") this.desktopActivity = new DesktopActivity(visualSettings, () => this.sessionLabel?.());
+    if (observeDesktop && !config.endpoint && this.platform === "windows")
+      this.desktopActivity = new DesktopActivity(visualSettings, () => this.sessionLabel?.(), this.humanStop);
     if (this.humanStop && this.desktopActivity)
       this.stopSubscriptions.push(this.humanStop.onStop(() => { void this.desktopActivity?.end("interrupted"); }));
     this.presentation = new NativeVisuals(async (name, args) => {

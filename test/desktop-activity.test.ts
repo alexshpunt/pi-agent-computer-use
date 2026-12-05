@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { DesktopActivity, type DesktopActivityMessage } from "../src/desktop-activity.ts";
+import { HumanStop } from "../src/human-stop.ts";
 import { VisualSettings } from "../src/native-visuals.ts";
 
 const background = { kind: "type" as const, location: "desktop" as const, delivery: "unknown" as const };
-function fixture(persistent = false) {
+function fixture(persistent = false, stop?: HumanStop) {
   const settings = new VisualSettings();
-  const activity = new DesktopActivity(settings, () => "Editor agent");
+  const activity = new DesktopActivity(settings, () => "Editor agent", stop);
   const send = vi.fn(async (_args: DesktopActivityMessage) => true);
   const connection = { send, persistent };
   activity.attach(connection);
@@ -90,6 +91,44 @@ describe("Windows desktop activity", () => {
     expect(messages().at(-1)).toMatchObject({ operation: "configure", panel: true, outline: false, point: true });
     expect(activity.active).toBe(true);
     activity.dispose();
+  });
+
+  it("hides the persistent cursor with the off preset and restores the cursor preference afterwards", async () => {
+    const { settings, activity, messages } = fixture(true);
+    settings.update({ preset: "off", activity_panel: true });
+    try {
+      await activity.begin("Review layout");
+      expect(messages()[0]).toMatchObject({ operation: "configure", panel: true, point: false });
+      settings.update({ preset: "subtle" });
+      expect(messages().at(-1)).toMatchObject({ operation: "configure", panel: true, point: true });
+      settings.update({ activity_cursors: false });
+      expect(messages().at(-1)).toMatchObject({ operation: "configure", panel: true, point: false });
+      expect(activity.active).toBe(true);
+    } finally { activity.dispose(); }
+  });
+
+  it("retires the cursor on human stop and blocks implicit activity until resume", async () => {
+    const stop = new HumanStop();
+    const { activity, messages, connection } = fixture(true, stop);
+    const run = vi.fn(async () => {
+      expect(activity.id(connection)).toBeUndefined();
+      return { details: { status: "refused" } };
+    });
+    try {
+      await activity.begin("Read the fixture");
+      stop.stop();
+      expect(await activity.end("interrupted")).toBe("ended");
+      const count = messages().length;
+      expect((await activity.run(background, undefined, run)).details.status).toBe("refused");
+      expect(run).toHaveBeenCalledOnce();
+      expect(messages()).toHaveLength(count);
+      stop.resume();
+      await activity.run(background, undefined, async () => {
+        expect(activity.id(connection)).toBeDefined();
+        return { details: { status: "delivered" } };
+      });
+      expect(messages().slice(count)).toContainEqual({ operation: "begin", generation: 2, intent: "Working on the desktop" });
+    } finally { activity.dispose(); }
   });
 
   it("does not correlate or cancel a new session from a previous session's running action", async () => {

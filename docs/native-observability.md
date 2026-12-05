@@ -8,7 +8,7 @@ A driver without these capabilities keeps the legacy cursor behavior described i
 
 Open `/computer-settings` to view the current settings and choose a visual preset:
 
-- `off` disables presentation and discards pending previews.
+- `off` hides transient visuals and the persistent cursor, and discards pending previews. The separately enabled desktop panel and window outlines keep their settings.
 - `subtle` keeps activity cues and disables previews by default.
 - `full` enables previews by default.
 

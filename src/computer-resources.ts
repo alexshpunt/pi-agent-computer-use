@@ -1117,7 +1117,7 @@ export class ComputerResources {
     const existing = this.viewports.get(viewportSource(address.ref, address.name));
     if (existing) this.viewport(address);
     const place = this.place(address);
-    return this.activity(address, place, "read", signal, () => this.viewAt(address, cwd, given, existing, place, signal), "native", true);
+    return this.activity(address, place, "read", signal, () => this.viewAt(address, cwd, given, existing, place, signal), "native", true, { anchor: true });
   }
 
   private async viewAt(address: Extract<ComputerAddress, { kind: "viewport" }>, cwd: string, given: Partial<PixelBox>,
@@ -1447,8 +1447,10 @@ export class ComputerResources {
     const nativeOpen = !place.sandbox && action === "open" && (address.kind === "app" || (address.kind === "machine" && !address.part));
     if (nativeOpen) {
       // Validate the actual launch before starting its host or publication.
-      if (address.kind === "machine") openTarget(command, "on that machine");
-      else only(command, ["action"]);
+      if (address.kind === "machine") {
+        const target = openTarget(command, "on that machine");
+        if (typeof target !== "string" && this.getMode() === "safe") return this.stamp(place, await run());
+      } else only(command, ["action"]);
       await this.machineSession(cwd, place.machine, signal);
     }
     const kind = activityKind(action);

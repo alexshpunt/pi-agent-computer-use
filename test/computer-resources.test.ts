@@ -124,10 +124,26 @@ test("desktop discovery starts activity and live Read or Open supplies the windo
 
     const viewport = address(computerSource("window", launch.details.window_ref!) + "/detail");
     expect((await f.resources.view(viewport, cwd, { x: 10, y: 10, width: 40, height: 20 })).details.status).toBe("observed");
+    expect(messages.at(-1)).toMatchObject({ operation: "status_update", sequence: 5, window: { window_id: 92, identity: marker } });
     await publisher.end("completed");
     expect((await f.resources.read(viewport, cwd))?.details.status).toBe("observed");
     expect(messages.at(-1)).toMatchObject({ operation: "status_update", generation: 2, sequence: 2, window: { window_id: 92, identity: marker } });
     expect(f.captures()).toHaveLength(4);
+  } finally { publisher.dispose(); }
+});
+
+test("Safe-mode path launch refuses before using the presentation connection", async () => {
+  const f = await fixture("windows");
+  const publisher = new DesktopActivity(new VisualSettings(), () => "Scratch");
+  f.driver.desktopActivity = publisher;
+  f.driver.connectDesktopActivity = vi.fn(async () => true);
+  f.setMode("safe");
+  try {
+    const result = await f.resources.perform(address("computer:machine/local"), cwd,
+      JSON.stringify({ action: "open", path: "C:\\Fixture\\Owned.exe", args: [] }));
+    expect(result.details.status).toBe("refused");
+    expect(f.driver.connectDesktopActivity).not.toHaveBeenCalled();
+    expect(f.driver.call).not.toHaveBeenCalledWith("launch_app", expect.anything(), expect.anything());
   } finally { publisher.dispose(); }
 });
 
