@@ -8,7 +8,7 @@ pi install git:github.com/alexshpunt/pi-agent-computer-use
 
 An extension update selects its matching runtime. Computer use prepares that runtime automatically, including on configured remote machines; it does not select a moving upstream version.
 
-An update does not replace a running driver. Each Pi starts the new runtime on its next reload or driver restart. On a shared Windows desktop, an older driver holding the renderer lease can keep drawing the old HUD and omit the new labelled cursors until it releases the lease. Update the Pi sessions on that desktop and let each reload when safe to interrupt. See [runtime cutover](persistent-desktop-activity.md#runtime-cutover).
+An update does not replace a running driver. Each Pi starts the new runtime on its next reload or driver restart. On a shared Windows desktop, an older driver can keep drawing its own HUD, but it does not block the new labelled cursors or activity list. The new HUD is click-through and shows no click or drag controls while a legacy publisher remains. Reload older Pi sessions when safe to interrupt. See [runtime cutover](persistent-desktop-activity.md#runtime-cutover).
 
 ## Where the files come from
 
