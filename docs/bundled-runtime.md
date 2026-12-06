@@ -1,6 +1,6 @@
 # Bundled CUA runtime
 
-This source selects one native runtime for Windows x64: Cua Driver 0.62.1 from source `d6b9182e` of the [alexshpunt/cua](https://github.com/alexshpunt/cua) fork and the unchanged cua-spacesd 0.16.1. A package built from this source carries that runtime, and every runtime it prepares, local, remote, in an isolated session or in a sandbox, holds both. cua-spacesd streams windows and runs other background work beside the driver. [FORK.md](https://github.com/alexshpunt/cua/blob/pi-computer-use/FORK.md) lists the fork's changes. The `windows-desktop` profile needs no separate driver configuration:
+This source selects one native runtime for Windows x64: Cua Driver 0.62.1 from source `1a074678` of the [alexshpunt/cua](https://github.com/alexshpunt/cua) fork and the unchanged cua-spacesd 0.16.1. A package built from this source carries that runtime, and every runtime it prepares, local, remote, in an isolated session or in a sandbox, holds both. cua-spacesd streams windows and runs other background work beside the driver. [FORK.md](https://github.com/alexshpunt/cua/blob/pi-computer-use/FORK.md) lists the fork's changes. The `windows-desktop` profile needs no separate driver configuration:
 
 ```sh
 pi install git:github.com/alexshpunt/pi-agent-computer-use
@@ -12,9 +12,9 @@ An update does not replace a running driver. Each Pi starts the new runtime on i
 
 ## Where the files come from
 
-The files are published as the fork release [`pi-runtime-0.62.1-d6b9182e`](https://github.com/alexshpunt/cua/releases/tag/pi-runtime-0.62.1-d6b9182e):
+The files are published as the fork release [`pi-runtime-0.62.1-1a074678`](https://github.com/alexshpunt/cua/releases/tag/pi-runtime-0.62.1-1a074678):
 
-- `cua-driver.exe`, `cua-driver-uia.exe`, `cua-cursor-theme.exe`, `LICENSE.md` and `THIRD_PARTY_NOTICES.md`: built from `d6b9182e` by the fork's [`Windows fork build`](https://github.com/alexshpunt/cua/actions/runs/47533944665), with its test steps. This build supports [persistent desktop cursors and interactive status cards](native-observability.md#persistent-desktop-cursor) and [reading minimized windows](minimized-windows.md).
+- `cua-driver.exe`, `cua-driver-uia.exe`, `cua-cursor-theme.exe`, `LICENSE.md` and `THIRD_PARTY_NOTICES.md`: built from `1a074678` by the fork's [`Windows fork build`](https://github.com/alexshpunt/cua/actions/runs/47567986313), with its test steps. This build supports [persistent desktop cursors and interactive status cards with thumbnails](native-observability.md#persistent-desktop-cursor) and [reading minimized windows](minimized-windows.md).
 - `cua-spacesd.exe`, `cua-spacesd-LICENSE.txt` (FSL-1.1-MIT) and `cua-spacesd-THIRD_PARTY_NOTICES.md`: the bytes of [`pi-runtime-0.52.0-5ab8050b`](https://github.com/alexshpunt/cua/releases/tag/pi-runtime-0.52.0-5ab8050b), built by the fork's `Windows fork cua-spacesd build` workflow with NASM, so OpenH264 uses its assembly.
 
 All were built on GitHub's Windows runner with Rust 1.97.1 and a static CRT.

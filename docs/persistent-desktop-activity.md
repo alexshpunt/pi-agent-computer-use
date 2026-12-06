@@ -10,6 +10,8 @@ Current drivers share a renderer lease, snapshots and list placement under `%LOC
 
 When v2 detects a v1 lease or fresh heartbeat, its HUD becomes click-through and hides the drag and click controls. A v1 driver does not participate in the v2 input gate: a late starter can send input before v2 detects it, and a driver that never publishes may not be detected at all. In either case, legacy input over the interactive HUD can miss the intended application. Upgrade and reload older Pi sessions or restart their drivers when safe before relying on input through interactive HUD areas. If an older driver must keep running, turn off both **Labelled agent cursors** and **Desktop activity list** in the participating Pi sessions to remove the interactive surfaces. Do not kill unrelated drivers or remove their lease files. Windows secure desktops are out of scope.
 
+Preview-capable drivers share the v2 lease and list with drivers that support status cards only. If a status-only driver owns the renderer, it draws the cards without thumbnails. After a preview-capable renderer takes over, it can read current thumbnails from live publishers on a separate named pipe scoped to the Windows user and session. The heartbeat contains a revision reference, not image bytes.
+
 ## Path to pixels before the persistent cursor
 
 There are two native presentation paths. The shared desktop HUD comes from `agent_desktop_activity`. `present_agent_activity` feeds a separate, transient presenter in each driver process. The persistent UI should replace the shared HUD's panel and point markers, with one owner for input hit testing and layout.
