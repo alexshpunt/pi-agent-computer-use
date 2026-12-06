@@ -291,7 +291,7 @@ export class McpDriver implements Driver {
       : await this.stdioTransport();
     this.transport = transport;
     const client = new Client({ name: "pi-agent-computer-use-poc", version: "0.0.0" });
-    client.onclose = () => { if (this.client === client) this.detachDesktopActivity(); };
+    client.onclose = () => { if (this.client === client) this.clearConnection(); };
     // The driver says at once when the human stops input, without waiting for a call.
     client.fallbackNotificationHandler = async notification => {
       if (this.client === client && notification.method === "notifications/cua/human_stop") this.reportStop();
@@ -330,9 +330,11 @@ export class McpDriver implements Driver {
       // A claim lives as long as the driver process that took it, so a replacement process takes this session's windows again.
       for (const [window, args] of this.claims) {
         const claimed = await client.callTool({ name: "claim_window", arguments: args }, undefined, { signal, timeout: 15_000 }).then(raw => CallToolResultSchema.parse(raw), () => undefined);
+        if (this.client !== client) throw new Error("Driver disconnected while restoring window claims.");
         if (!claimed || claimed.isError || (claimed.structuredContent as { status?: unknown } | undefined)?.status !== "claimed") this.claims.delete(window);
       }
       signal?.throwIfAborted();
+      if (this.client !== client) throw new Error("Driver disconnected during startup.");
       const activityTool = tools.find(tool => tool.name === "agent_desktop_activity" && tool.inputSchema.type === "object");
       if (!this.activityClosed && this.desktopActivity && activityTool) {
         const properties = activityTool.inputSchema.properties ?? {};
@@ -537,8 +539,7 @@ export class McpDriver implements Driver {
     this.activityConnection = undefined;
   }
 
-  /** End the driver process; the next call starts a new one. */
-  private async closeClient(): Promise<void> {
+  private clearConnection(): { client: Client | undefined; transport: Transport | undefined } {
     this.detachDesktopActivity();
     this.nativeVisualsAvailable = false;
     this.peekMinimized = false;
@@ -548,6 +549,12 @@ export class McpDriver implements Driver {
     this.transport = undefined;
     this.nativeTools = undefined;
     this.connectedVersion = undefined;
+    return { client, transport };
+  }
+
+  /** End the driver process; the next call starts a new one. */
+  private async closeClient(): Promise<void> {
+    const { client, transport } = this.clearConnection();
     try { await client?.close(); }
     finally { await transport?.close(); }
   }
