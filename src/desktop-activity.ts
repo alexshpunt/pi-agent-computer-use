@@ -68,6 +68,7 @@ function receiptFor(kind: ActivityKind, details: { status: string; verification?
 /** Best-effort presentation scoped to a single driver connection. It never grants input or capture authority. */
 export class DesktopActivity {
   private state?: State;
+  private publisherLost = false;
   private next = 0;
   private epoch = 0;
   private previewEpoch = 0;
@@ -105,6 +106,7 @@ export class DesktopActivity {
 
   get active(): boolean { return this.state?.phase === "active"; }
   get persistent(): boolean { return this.state?.connection.persistent === true; }
+  get needsReconnect(): boolean { return this.publisherLost; }
 
   get metadataEpoch(): number { return this.epoch; }
 
@@ -120,13 +122,22 @@ export class DesktopActivity {
   }
 
   attach(connection: ActivityConnection): void {
+    this.publisherLost = false;
     this.pendingPreview = undefined;
     this.state = { connection, phase: "inactive", generation: 0, sequence: 0, lastResult: 0, lastImage: 0 };
   }
   detach(connection: ActivityConnection): void {
-    if (this.state?.connection === connection) { this.state = undefined; this.pendingPreview = undefined; }
+    if (this.state?.connection !== connection) return;
+    this.publisherLost = connection.persistent === true;
+    this.state = undefined;
+    this.pendingPreview = undefined;
   }
-  dispose(): void { this.state = undefined; this.pendingPreview = undefined; this.unsubscribe(); }
+  dispose(): void {
+    this.publisherLost = false;
+    this.state = undefined;
+    this.pendingPreview = undefined;
+    this.unsubscribe();
+  }
 
   private clearPreview(state: State): void {
     if (state.connection.cardPreviews && state.phase === "active")

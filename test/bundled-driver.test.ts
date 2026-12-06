@@ -75,6 +75,21 @@ test("bundled startup checks envelopes/schema, forwards interop and display envi
   }
 });
 
+test("stdio loss fails the in-flight call without replay and the next call starts a new child", async () => {
+  const { runtime, interop, cleanup, log } = await fixture();
+  const backend = new McpDriver({ command: runtime.command, bundled: runtime, interop });
+  const calls = async () => (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  try {
+    await expect(backend.call("list_apps", { disconnect: true })).rejects.toThrow("Connection closed");
+    expect((await calls()).filter(call => call.method === "initialize")).toHaveLength(1);
+    expect((await calls()).filter(call => call.tool === "list_apps")).toHaveLength(1);
+
+    expect(await backend.call("list_apps", {})).toMatchObject({ structuredContent: { apps: [] } });
+    expect((await calls()).filter(call => call.method === "initialize")).toHaveLength(2);
+    expect((await calls()).filter(call => call.tool === "list_apps")).toHaveLength(2);
+  } finally { await backend.close(); await cleanup(); }
+});
+
 test("changed bundled bytes fail before a native child or any input request exists", async () => {
   const { runtime, interop, cleanup, log } = await fixture();
   await writeFile(runtime.command, "changed");

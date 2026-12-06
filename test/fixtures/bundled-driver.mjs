@@ -20,6 +20,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   else if (request.method === "tools/list") result = { tools: names.map(name => ({ name, inputSchema: { type: "object" } })) };
   else if (request.method === "tools/call") {
     record({ tool: request.params.name });
+    if (request.params.name === "list_apps" && request.params.arguments.disconnect) process.exit(1);
     if (request.params.name === "set_agent_cursor_motion") glide = request.params.arguments.glide_duration_ms;
     result = request.params.name.includes("_agent_cursor_")
       ? { content: [], structuredContent: { motion: { glide_duration_ms: glide } } }

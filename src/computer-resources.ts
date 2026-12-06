@@ -432,9 +432,9 @@ export class ComputerResources {
     const location: DesktopAction["location"] = place.sandbox || route === "separate_desktop" ? "separate_desktop"
       : route === "page" || (route === "auto" && ref !== undefined && host.isBrowserWindow(ref)) ? "browser" : "desktop";
     const eligible = options.eligible ?? !["files", "clipboard", "other"].includes(kind);
-    // Initial discovery, display Read and app launch already require this connection.
-    // Once connected, all eligible native actions can establish activity without an explicit begin.
-    if (options.connect && eligible && location === "desktop") await host.connectDesktopActivity(signal);
+    // Discovery, display Read and app launch connect before presentation on first use.
+    // After losing a persistent publisher, admit the next eligible desktop operation on its replacement.
+    if ((options.connect || activity.needsReconnect) && eligible && location === "desktop") await host.connectDesktopActivity(signal);
     const window = location === "desktop" && ref !== undefined ? host.desktopActivityWindow(ref) : undefined;
     const delivery = noInput ? "none" : place.sandbox || location === "browser" ? "direct" : "unknown";
     return activity.run({ kind, location, delivery, ...(window ? { window } : {}) }, signal, run,

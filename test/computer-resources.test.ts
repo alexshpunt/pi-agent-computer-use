@@ -6,15 +6,15 @@ import { clickPlan, dragPlan, pressPlan, scrollPlan, timelinePlan, typePlan } fr
 import { actionOutcome } from "../src/computer-renderers.ts";
 import { computerAction, computerEffect, presentComputerResult } from "../src/provider.ts";
 import { ComputerSession, type ComputerMode, type Content, type Driver, type DriverResult } from "../src/session.ts";
-import { DesktopActivity, type DesktopActivityMessage } from "../src/desktop-activity.ts";
+import { DesktopActivity, type ActivityConnection, type DesktopActivityMessage } from "../src/desktop-activity.ts";
 import { VisualSettings } from "../src/native-visuals.ts";
 
 const cwd = "/synthetic-computer-fixture";
 const address = requireComputerAddress;
 const inputNames = new Set(["type_text", "click", "press_key", "hotkey", "scroll", "scroll_at", "drag", "semantic_action"]);
 
-async function fixture(platform?: Driver["platform"]) {
-  let mode: ComputerMode = "yolo", lifetime: string | undefined = "native-life", serial = 0;
+async function fixture(platform?: Driver["platform"], initialLifetime = "native-life") {
+  let mode: ComputerMode = "yolo", lifetime: string | undefined = initialLifetime, serial = 0;
   let outcome: DriverResult | ((name: string, args: Record<string, unknown>) => DriverResult) = { content: [], structuredContent: { effect: "confirmed" } };
   let afterInput: (() => void) | undefined;
   let liveBounds = { x: 80, y: 90, width: 500, height: 320 };
@@ -205,6 +205,44 @@ test("a native input timeline restarts desktop activity without claiming a point
     const admitted = messages.find(message => message.operation === "action_start");
     expect(admitted).toMatchObject({ kind: "other", location: "desktop" });
     expect(correlations).toEqual([admitted!.id]);
+  } finally { publisher.dispose(); }
+});
+
+test("the first live window Read after publisher loss starts fresh activity, but a cached Read does not", async () => {
+  const marker = "PiComputerUse.0123456789abcdef0123456789abcdef:42:1";
+  const f = await fixture("windows", marker);
+  const publisher = new DesktopActivity(new VisualSettings(), () => "Scratch");
+  const connection = (messages: DesktopActivityMessage[]): ActivityConnection => ({
+    persistent: true, richStatus: true, sharedCards: true,
+    async send(message) { messages.push(message); return true; },
+  });
+  const first: DesktopActivityMessage[] = [], replacement: DesktopActivityMessage[] = [];
+  const original = connection(first), next = connection(replacement);
+  f.driver.desktopActivity = publisher;
+  publisher.attach(original);
+  try {
+    expect((await f.resources.search(address("computer:machine/local/windows"), cwd, "")).details.status).toBe("listed");
+    f.driver.connectDesktopActivity = vi.fn(async () => { publisher.attach(next); return true; });
+    const view = await f.read(["ui"]);
+    const initialPresentation = publisher.sharedPresentation();
+    expect(initialPresentation?.connection).toBe(original);
+    expect(f.driver.connectDesktopActivity).not.toHaveBeenCalled();
+
+    publisher.detach(original);
+    expect((await f.resources.read(view.observation, cwd, ["ui"]))?.details.status).toBe("observed");
+    expect(f.driver.connectDesktopActivity).not.toHaveBeenCalled();
+    expect(replacement).toEqual([]);
+
+    await f.read(["ui"]);
+    expect(f.driver.connectDesktopActivity).toHaveBeenCalledOnce();
+    expect(publisher.sharedPresentation()).toMatchObject({ connection: next, generation: 1 });
+    expect(replacement.map(message => message.operation)).toEqual([
+      "configure", "begin", "status_update", "action_start", "action_end", "status_update",
+    ]);
+    expect(replacement.at(-1)).toMatchObject({
+      name: "Scratch", pi_pid: process.pid, window: { window_id: 91, pid: 42, identity: marker },
+    });
+    expect(f.captures()).toHaveLength(2);
   } finally { publisher.dispose(); }
 });
 
