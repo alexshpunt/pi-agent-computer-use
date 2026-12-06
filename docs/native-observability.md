@@ -28,7 +28,11 @@ On the interactive Windows desktop, a driver advertising `agent_desktop_activity
 
 The first eligible native desktop operation starts activity without `computer_session begin`. An explicit begin can supply or update the intent. The cursor carries the Pi session's name, or the project folder's name while the session has none. Before the first confirmed pointer action, it follows the centre of the last window the agent opened or read live. If that window is minimized, closed or otherwise no longer valid, the cursor keeps its last verified point within the available work area. A delivered click, drag or coordinate scroll moves it to the exact confirmed native point while that display is available. The cursor stays above ordinary and topmost application windows without taking focus. It does not appear on the UAC or lock-screen desktop. Refused or unknown input leaves it in place. A native input timeline counts as activity without setting a resting point. Browser-page actions, guest-desktop actions and cached observations do not keep it alive.
 
-After two minutes without eligible activity the cursor fades and shows “inactive”. It disappears at ten minutes, at `computer_session end` or when Pi's driver connection closes. Other agents' cursors return when the next renderer takes over. An older driver can still draw its own HUD until restarted; it does not prevent the new renderer from being elected.
+After two minutes without eligible activity the cursor fades and shows “inactive”. At ten minutes, the cursor and card disappear. A fresh UI-only Read can bring back the same cursor at the observed window's current centre without restoring the expired thumbnail. `computer_session end` or closing Pi removes the cursor and card without waiting for expiry. The driver's routine idle cleanup does not reset their position, state or thumbnail.
+
+If the driver process exits while Pi stays open, the next eligible native operation starts a fresh cursor with the same agent name and color. It uses the newly observed window or confirmed pointer position. The new card starts collapsed and has no saved thumbnail.
+
+Other agents' cursors return when the next renderer takes over. An older driver can still draw its own HUD until restarted; it does not prevent the new renderer from being elected.
 
 ### Persistent status cards and desktop activity list
 
