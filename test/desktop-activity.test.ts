@@ -1,17 +1,90 @@
 import { describe, expect, it, vi } from "vitest";
+import sharp from "sharp";
+import { hasPreviewCoverage, inheritPreview, lastImage, markPreview, previewSource } from "../src/desktop-activity-preview.ts";
+import type { ComputerResult, Content } from "../src/session.ts";
 import { DesktopActivity, type DesktopActivityMessage } from "../src/desktop-activity.ts";
 import { HumanStop } from "../src/human-stop.ts";
 import { VisualSettings } from "../src/native-visuals.ts";
 
 const background = { kind: "type" as const, location: "desktop" as const, delivery: "unknown" as const };
-function fixture(persistent = false, stop?: HumanStop, richStatus = false) {
+function fixture(persistent = false, stop?: HumanStop, richStatus = false, cardPreviews = false) {
   const settings = new VisualSettings();
   const activity = new DesktopActivity(settings, () => "Editor agent", stop);
   const send = vi.fn(async (_args: DesktopActivityMessage) => true);
-  const connection = { send, persistent, richStatus };
+  const connection = { send, persistent, richStatus, cardPreviews };
   activity.attach(connection);
   return { settings, activity, connection, send, messages: () => send.mock.calls.map(([message]) => message) };
 }
+
+describe("Persistent card previews", () => {
+  const target = { window_id: 4, pid: 40, identity: "target" };
+  const makeImage = async (): Promise<Extract<Content, { type: "image" }>> => ({
+    type: "image",
+    mimeType: "image/png",
+    data: (await sharp({ create: { width: 640, height: 360, channels: 3, background: "#369af0" } }).png().toBuffer()).toString("base64"),
+  });
+  const result = (content: Content[] = []): ComputerResult => ({ content, details: { status: "observed", mode: "safe" } });
+
+  it("uses only the final image and preserves provenance on a derived crop", async () => {
+    const source = await makeImage(), later = { ...source }, crop = { ...source };
+    markPreview(source, "window");
+    expect(lastImage(result([source, { type: "text", text: "note" }, later]))).toBe(later);
+    expect(previewSource(later)).toBeUndefined();
+    expect(previewSource(inheritPreview(crop, result([source])))).toBe("window");
+    expect(JSON.stringify(crop)).not.toContain("window");
+  });
+
+  it("excludes incomplete, projected and password-sensitive frames", () => {
+    const safe = { elements_complete: true, elements: [{ role: "Edit", is_password: false }, { role: "Text" }] };
+    expect(hasPreviewCoverage(safe, false)).toBe(true);
+    expect(hasPreviewCoverage(safe, true)).toBe(false);
+    expect(hasPreviewCoverage({ ...safe, elements_complete: false }, false)).toBe(false);
+    expect(hasPreviewCoverage({ ...safe, truncated: true }, false)).toBe(false);
+    expect(hasPreviewCoverage({ ...safe, elements: [{ role: "Edit" }] }, false)).toBe(false);
+    expect(hasPreviewCoverage({ ...safe, elements: [{ role: "Text", is_password: true }] }, false)).toBe(false);
+  });
+
+  it("sends a bounded JPEG off the action path, retains it on text-only results and clears it on a later unqualified image", async () => {
+    const { activity, messages, settings } = fixture(true, undefined, true, true);
+    const image = await makeImage();
+    const shown = result([image]);
+    const previewMessages = () => messages().filter(message => message.operation === "preview_update");
+    try {
+      expect(await activity.run(background, undefined, async () => shown, undefined, { preview: () => ({ image, target }) })).toBe(shown);
+      expect(previewMessages()).toHaveLength(0);
+      await vi.waitFor(() => expect(previewMessages()).toHaveLength(1));
+      const preview = previewMessages()[0]!.preview!;
+      expect(preview.target).toEqual(target);
+      expect(preview.data.length).toBeLessThanOrEqual(48 * 1024);
+      expect(await sharp(Buffer.from(preview.data, "base64")).metadata()).toMatchObject({ format: "jpeg", width: 320, height: 180 });
+      await activity.run(background, undefined, async () => result());
+      expect(previewMessages()).toHaveLength(1);
+      await activity.run(background, undefined, async () => shown, undefined, { preview: () => null });
+      expect(previewMessages().at(-1)?.preview).toBeUndefined();
+      settings.update({ previews: false });
+      expect(previewMessages()).toHaveLength(3);
+      expect(previewMessages().at(-1)?.preview).toBeUndefined();
+    } finally { activity.dispose(); }
+  });
+
+  it("cannot republish queued pixels after revocation or from an old driver connection", async () => {
+    const { activity, messages, settings, connection } = fixture(true, undefined, true, true);
+    const image = await makeImage();
+    const accept = () => activity.run(background, undefined, async () => result([image]), undefined, { preview: () => ({ image, target }) });
+    try {
+      await accept();
+      settings.clear();
+      expect(messages().at(-1)?.operation).toBe("clear_status");
+      await new Promise(resolve => setImmediate(resolve));
+      expect(messages().some(message => message.operation === "preview_update")).toBe(false);
+      await accept();
+      activity.detach(connection);
+      activity.attach(connection);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(messages().some(message => message.operation === "preview_update")).toBe(false);
+    } finally { activity.dispose(); }
+  });
+});
 
 describe("Windows desktop activity", () => {
   it("requires an explicit begin, forwards the three settings independently and never forwards typed results", async () => {

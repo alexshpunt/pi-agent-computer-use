@@ -38,7 +38,11 @@ Turn on **Desktop activity list** to see agents working, inactive or recently en
 
 The bundled Windows runtime enables interaction by default. The HUD becomes click-through when it detects an older driver publishing on that desktop. A late-starting or nonpublishing older driver can still miss the intended window if it sends input through an interactive HUD region. Upgrade and reload older Pi sessions before relying on coordinated input. See [runtime cutover](persistent-desktop-activity.md#runtime-cutover).
 
-If interaction is unavailable, the Windows renderer shows the status without interactive controls. Persistent cards do not show thumbnails yet. They can still show permitted details of a delivered action, on the expanded card or alongside the collapsed label. These details expire like transient visuals. When this card owns the agent’s cursor, no separate transient card opens.
+If interaction is unavailable, the Windows renderer shows the status without interactive controls. Permitted action details appear on the expanded card or alongside the collapsed label and expire like transient cues. With the persistent cursor on, a cue or preview cannot open a second card or expand a collapsed one.
+
+With **Previews** enabled and a driver that supports card previews, the expanded card shows a thumbnail of the last eligible image the adapter returned. An image needs a complete, unfiltered accessibility walk from the same native window capture with no password controls or unclassified edit controls. Image-only reads and images from browser pages, guest desktops or displays do not provide that evidence. A later text-only result leaves the thumbnail in place. A later ineligible image, disabling previews, revoking access, ending activity or letting the row expire clears it. Thumbnails stay in memory and require no extra capture or inference. A thumbnail does not establish that Pi forwarded the underlying image to a model.
+
+The card and list animate open and closed. They snap to their final state when Windows disables animations. Dragging the list follows the pointer without inertia.
 
 ### Transient cards
 
@@ -72,4 +76,4 @@ The worker falls back to Chrome's own screenshot, which can flash, when the deri
 
 Use the exact source and file hashes in [the runtime pins](bundled-runtime.md). Before shipping a native visual runtime, check a real Windows desktop for focus and hit testing, capture exclusion, source changes, multi-monitor geometry, concurrent sessions, reduced motion, cancellation and cleanup. Measure input latency independently of animation and bound idle/active resource use. Keep private desktop recordings in ignored local artifacts.
 
-The [persistent desktop activity proposal](persistent-desktop-activity.md) maps the original renderer and specifies the remaining thumbnail work.
+The [persistent desktop activity design](persistent-desktop-activity.md) maps the original renderer and records the protocol and ownership decisions.

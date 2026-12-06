@@ -22,6 +22,7 @@ import { webContentTop, type UiCaptureOptions, type UiElement, type UiResource }
 import { displayMode } from "./display-mode.ts";
 import { isSemanticAction } from "./semantic-actions.ts";
 import type { ActivityKind, DesktopAction, DesktopActivityStatus } from "./desktop-activity.ts";
+import { inheritPreview, lastImage, previewSource } from "./desktop-activity-preview.ts";
 import { accessibleName, ariaRole, checkedState, isVisible, nativeAriaSnapshot, nativeSelector, queryNative, suggestLocator, uniqueNativeLocator, type ParsedSelector } from "./native-locator.ts";
 
 /** The machine this extension runs on, by its address name. */
@@ -53,7 +54,7 @@ export class SandboxFullError extends Error {
  * after the action; otherwise an overview of the window with the listed areas outlined and numbered, then a before and
  * an after crop of each of the first areas.
  */
-async function cropImages(before: Buffer, after: Buffer, diff: StateDiff): Promise<ComputerResult["content"]> {
+async function cropImages(before: Buffer, after: Buffer, diff: StateDiff, source?: ComputerResult): Promise<ComputerResult["content"]> {
   const pixels = diff.pixels;
   if (!pixels?.box || pixels.size_changed) return [];
   const image = (png: Buffer) => ({ type: "image" as const, data: png.toString("base64"), mimeType: "image/png" });
@@ -61,12 +62,13 @@ async function cropImages(before: Buffer, after: Buffer, diff: StateDiff): Promi
   if (pixels.share >= MOST_CHANGED || diff.page?.url) {
     pixels.full = true;
     if (diff.page?.url) pixels.navigated = true;
-    return [image(after)];
+    return [inheritPreview(image(after), source)];
   }
   const [overview, cropped] = await Promise.all([changeOverview(after, pixels).catch(() => undefined), changeCrops(before, after, pixels).catch(() => [])]);
   if (overview) pixels.overview = true;
   pixels.crops = cropped.map(item => ({ ...item.region, scale: item.scale }));
-  return [...(overview ? [image(overview)] : []), ...cropped.flatMap(item => [image(item.before), image(item.after)])];
+  return [...(overview ? [inheritPreview(image(overview), source)] : []),
+    ...cropped.flatMap(item => [image(item.before), inheritPreview(image(item.after), source)])];
 }
 /** Detail of a rectangle of a window comes from a viewport; a display observation keeps its region view. */
 const WINDOW_REGION = "A window has no region view: make a viewport of that rectangle with computer_view, which shows it at the window's own resolution. Read the viewport, add ocr for its text, and act at points of its image.";
@@ -442,6 +444,12 @@ export class ComputerResources {
       } : undefined, caption: result => {
         const target = result.details.window_ref ?? ref;
         return target && !result.details.dom ? host.desktopActivityCaption(target, result) : undefined;
+      }, preview: result => {
+        const image = lastImage(result);
+        if (!image) return undefined;
+        const source = previewSource(image);
+        const target = location === "desktop" && source && !result.details.dom ? host.desktopActivityWindow(source) : undefined;
+        return target && ["observed", "delivered"].includes(result.details.status) ? { image, target } : null;
       } });
   }
 
@@ -855,7 +863,7 @@ export class ComputerResources {
       const since = baseline?.observation_id ?? frame!.observation_id;
       if (diff.pixels && frame!.observation_id !== since) diff.pixels.since = frame!.observation_id;
       // The change list replaces the full overview: only crops of the changed area are shown.
-      const crops = latest ? await cropImages(frame!.png, latest.png, diff) : [];
+      const crops = latest ? await cropImages(frame!.png, latest.png, diff, result) : [];
       return session.presentObservation(windowRef!, { ...result, content: [...result.content.filter(block => block.type !== "image"), ...crops], details: { ...result.details, changes: { since, diff } } }, signal);
     }
     if (view.kind === "state" && result.details.status === "observed") {
@@ -1107,7 +1115,7 @@ export class ComputerResources {
     const output: Extract<Content, { type: "image" }> = { type: "image", data: image.toString("base64"), mimeType: "image/png" };
     const presented = await session.presentViewport(viewport.window_ref, output, captured, clipped, signal);
     if (presented.details.status !== "observed") return presented;
-    return { content: [{ type: "text", text }, output],
+    return { content: [{ type: "text", text }, inheritPreview(output, captured)],
       details: { ...captured.details, ...presented.details, status: "observed", viewport: details } };
   }
   /**
@@ -1699,7 +1707,7 @@ export class ComputerResources {
       previous = current;
     }
     if (scope && diff?.pixels) diff.pixels.space = "viewport";
-    return { successor, diff, crops: diff && first && latest ? await cropImages(first, latest, diff) : [] };
+    return { successor, diff, crops: diff && first && latest ? await cropImages(first, latest, diff, successor) : [] };
   }
 
   /**

@@ -35,6 +35,7 @@ import { ATTACH_APPROVAL_MS } from "./browser-command-line.ts";
 import { derivedPng, pageFramePng } from "./web-capture.ts";
 import type { Derive, PageFrame } from "./web-geometry.ts";
 import type { DesktopAction, DesktopActivity, DesktopActivityStatus, DesktopWindowCaption } from "./desktop-activity.ts";
+import { hasPreviewCoverage, markPreview } from "./desktop-activity-preview.ts";
 
 /** Native Windows address. Models use session window references instead. */
 export interface WindowTarget { pid: number; window_id: number }
@@ -1626,6 +1627,8 @@ export class ComputerSession {
     if (!this.allowed(entry) || signal?.aborted) { entry.observation = undefined; entry.detail = undefined; return this.result("refused", "Observation revoked or cancelled during annotation; pixels withheld."); }
     highlight = quiet || deferPresentation ? undefined : await notifyWindowObserver(this.observer, entry.target, entry.identity, state.window_bounds, signal, undefined, rendered.image);
     if (!this.allowed(entry) || signal?.aborted) { entry.observation = undefined; entry.detail = undefined; return this.result("refused", "Observation revoked or cancelled; pixels withheld."); }
+    if (rendered.image.type === "image" && hasUi && this.host && !entry.web && hasPreviewCoverage(state, !!query))
+      markPreview(rendered.image, entry.ref);
     const metadata = this.imageMetadata([rendered.image], state, settings);
     const message = hasUi
       ? `Fresh full window observation: ${ui!.elements.length} UI elements; ${rendered.annotation.labels.length} image hints. Structure ${ui!.complete === true ? "complete" : ui!.complete === false ? "partial" : "completeness unknown"}; paint freshness is unverified. Hints belong to this observation only.`
