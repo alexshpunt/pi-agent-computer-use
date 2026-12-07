@@ -1,12 +1,12 @@
 {
   "format": 2,
-  "source": "d1a27bfff4e0376c0cdd5a4575025dd2567dd2a6",
-  "version": "0.73.1",
-  "url": "https://github.com/alexshpunt/cua/releases/download/pi-runtime-0.73.1-d1a27bff/",
+  "source": "e5f2a0b6a6969684afcb6acb02a4f65e81586546",
+  "version": "0.73.3",
+  "url": "https://github.com/alexshpunt/cua/releases/download/pi-runtime-0.73.3-e5f2a0b6/",
   "files": {
-    "cua-driver.exe": "fc40930dbf6aba63f79a0d502a0aeea146fb30d007388b132a0b6ef1f66a698b",
-    "cua-driver-uia.exe": "6ec57d9570fb7e3ebfd193da7d15fcec80575c711513b8010b147a2be905540c",
-    "cua-cursor-theme.exe": "f7b1c4f75a5a6c37d27f57a34b15b98767748acd592766977c240ca72ddc8749",
+    "cua-driver.exe": "f32e7da4c7587d08c2ae4bcbf1c90c543369cc0ef07c3adcb7ee438d0ae9c146",
+    "cua-driver-uia.exe": "c10e0e5d4333cfc78f0ed09a918f5bc20c28d73c89c1c6ceebc1ea1ce312d6b7",
+    "cua-cursor-theme.exe": "3d90a4dae781b0c38bb19b5f2f46862968ce878f140f9a5d5d74eecbe8dc7980",
     "cua-spacesd.exe": "6ceb9df70dfa6300e48550f23659261975a7c8d21a7d3d4beeaa706951944bac",
     "LICENSE.md": "d0a32419a44fa38d5023d1431dfcbedd1457eb5e7b2e6c7c87ca064facb41b41",
     "THIRD_PARTY_NOTICES.md": "804dfb37a4abda1ba2747d8caa782f67a62ba5e49f1f780b818695b4afa87d20",
