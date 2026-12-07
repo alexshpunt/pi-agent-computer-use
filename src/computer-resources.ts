@@ -22,6 +22,7 @@ import { webContentTop, type UiCaptureOptions, type UiElement, type UiResource }
 import { displayMode } from "./display-mode.ts";
 import { isSemanticAction } from "./semantic-actions.ts";
 import type { ActivityKind, DesktopAction, DesktopActivityStatus } from "./desktop-activity.ts";
+import { inheritPreview, lastImage, previewSource } from "./desktop-activity-preview.ts";
 import { accessibleName, ariaRole, checkedState, isVisible, nativeAriaSnapshot, nativeSelector, queryNative, suggestLocator, uniqueNativeLocator, type ParsedSelector } from "./native-locator.ts";
 
 /** The machine this extension runs on, by its address name. */
@@ -33,6 +34,15 @@ export function machineGuide(source: string): string[] {
 }
 /** A rejected request whose validation completed before native dispatch. */
 export class ComputerRequestError extends Error {}
+
+function afterDispatchError(result: ComputerResult, error: unknown): ComputerResult {
+  const attempts = result.details.action_attempts;
+  if (!attempts?.length) throw error;
+  const validation = error instanceof ComputerRequestError;
+  return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], isError: true,
+    details: { status: validation ? "refused" : "unknown", mode: result.details.mode, window_ref: result.details.window_ref,
+      state: { code: validation ? "COMPUTER_INVALID_REQUEST" : "COMPUTER_UNKNOWN" }, action_attempts: attempts } };
+}
 /** Every screen zone of the machine's shared sandbox is taken; nothing of this agent stayed in the sandbox. */
 export class SandboxFullError extends Error {
   constructor(readonly agents: number) {
@@ -44,7 +54,7 @@ export class SandboxFullError extends Error {
  * after the action; otherwise an overview of the window with the listed areas outlined and numbered, then a before and
  * an after crop of each of the first areas.
  */
-async function cropImages(before: Buffer, after: Buffer, diff: StateDiff): Promise<ComputerResult["content"]> {
+async function cropImages(before: Buffer, after: Buffer, diff: StateDiff, source?: ComputerResult): Promise<ComputerResult["content"]> {
   const pixels = diff.pixels;
   if (!pixels?.box || pixels.size_changed) return [];
   const image = (png: Buffer) => ({ type: "image" as const, data: png.toString("base64"), mimeType: "image/png" });
@@ -52,12 +62,13 @@ async function cropImages(before: Buffer, after: Buffer, diff: StateDiff): Promi
   if (pixels.share >= MOST_CHANGED || diff.page?.url) {
     pixels.full = true;
     if (diff.page?.url) pixels.navigated = true;
-    return [image(after)];
+    return [inheritPreview(image(after), source)];
   }
   const [overview, cropped] = await Promise.all([changeOverview(after, pixels).catch(() => undefined), changeCrops(before, after, pixels).catch(() => [])]);
   if (overview) pixels.overview = true;
   pixels.crops = cropped.map(item => ({ ...item.region, scale: item.scale }));
-  return [...(overview ? [image(overview)] : []), ...cropped.flatMap(item => [image(item.before), image(item.after)])];
+  return [...(overview ? [inheritPreview(image(overview), source)] : []),
+    ...cropped.flatMap(item => [image(item.before), inheritPreview(image(item.after), source)])];
 }
 /** Detail of a rectangle of a window comes from a viewport; a display observation keeps its region view. */
 const WINDOW_REGION = "A window has no region view: make a viewport of that rectangle with computer_view, which shows it at the window's own resolution. Read the viewport, add ocr for its text, and act at points of its image.";
@@ -409,19 +420,37 @@ export class ComputerResources {
     await Promise.all(sessions.map(session => session?.desktopActivity?.end("interrupted")));
   }
 
-  /** Report only to a known host that already has an explicit session. Never provision a host for telemetry. */
-  private activity<T extends ComputerResult | undefined>(address: ComputerAddress, place: Place | undefined, kind: ActivityKind,
-    signal: AbortSignal | undefined, run: () => Promise<T>, route: "native" | "page" | "auto" | "separate_desktop" = "native", noInput = false): Promise<T> {
+  /** Presentation uses the operation's own host, never provisions another one. */
+  private async activity<T extends ComputerResult | undefined>(address: ComputerAddress, place: Place | undefined, kind: ActivityKind,
+    signal: AbortSignal | undefined, run: () => Promise<T>, route: "native" | "page" | "auto" | "separate_desktop" = "native", noInput = false,
+    options: { eligible?: boolean; connect?: boolean; anchor?: boolean } = {}): Promise<T> {
     const host = place && this.openHost(place.machine);
     const activity = host?.desktopActivity;
-    if (!host || !activity?.active || !place) return run();
+    if (!host || !activity || !place) return run();
     const ref = address.kind === "window" || address.kind === "viewport" ? address.ref
       : address.kind === "observation" ? this.snapshots.get(address.ref)?.target.window_ref : undefined;
     const location: DesktopAction["location"] = place.sandbox || route === "separate_desktop" ? "separate_desktop"
       : route === "page" || (route === "auto" && ref !== undefined && host.isBrowserWindow(ref)) ? "browser" : "desktop";
+    const eligible = options.eligible ?? !["files", "clipboard", "other"].includes(kind);
+    // Discovery, display Read and app launch connect before presentation on first use.
+    // After losing a persistent publisher, admit the next eligible desktop operation on its replacement.
+    if ((options.connect || activity.needsReconnect) && eligible && location === "desktop") await host.connectDesktopActivity(signal);
     const window = location === "desktop" && ref !== undefined ? host.desktopActivityWindow(ref) : undefined;
     const delivery = noInput ? "none" : place.sandbox || location === "browser" ? "direct" : "unknown";
-    return activity.run({ kind, location, delivery, ...(window ? { window } : {}) }, signal, run, error => error instanceof ComputerRequestError);
+    return activity.run({ kind, location, delivery, ...(window ? { window } : {}) }, signal, run,
+      error => error instanceof ComputerRequestError, { eligible, observedWindow: options.anchor ? result => {
+        const target = result.details.window_ref;
+        return target && !result.details.dom ? host.desktopActivityWindow(target) : undefined;
+      } : undefined, caption: result => {
+        const target = result.details.window_ref ?? ref;
+        return target && !result.details.dom ? host.desktopActivityCaption(target, result) : undefined;
+      }, preview: result => {
+        const image = lastImage(result);
+        if (!image) return undefined;
+        const source = previewSource(image);
+        const target = location === "desktop" && source && !result.details.dom ? host.desktopActivityWindow(source) : undefined;
+        return target && ["observed", "delivered"].includes(result.details.status) ? { image, target } : null;
+      } });
   }
 
   /** Whether this run has an agent browser with a YOLO debugging port, including one still launching. */
@@ -763,7 +792,15 @@ export class ComputerResources {
     const route = view.kind === "page-image" || view.kind === "dom" || this.isDomObservation(address) ||
       (address.kind === "window" && view.kind === "element" && (view.operation === "crop" || view.operation === "highlight"))
       ? "page" : "native";
-    return this.activity(address, this.place(address), "read", signal, () => this.look(address, cwd, views, view, signal), route, true);
+    const windowRead = route === "native" && (address.kind === "window" && (view.kind === "overview" || view.kind === "state")
+      || address.kind === "viewport" && view.kind === "overview");
+    const displayRead = route === "native" && this.getMode() === "yolo" && !view.ocr &&
+      (address.kind === "display" && view.kind === "overview" && Object.keys(view.capture).every(key => key === "maxLongEdge" || key === "scale") ||
+        address.kind === "machine" && address.part === "displays" && !views?.length);
+    if (displayRead && (address.kind === "display" || address.kind === "machine"))
+      await this.machineSession(cwd, address.kind === "display" ? address.machine : address.ref, signal);
+    return this.activity(address, this.place(address), "read", signal, () => this.look(address, cwd, views, view, signal), route, true,
+      { eligible: windowRead || displayRead, connect: displayRead, anchor: windowRead });
   }
   /** Capture frames of a window or display over time for computer_record; the sequence address then takes frame Reads. */
   sequence(address: ComputerAddress, cwd: string, views: readonly string[], signal?: AbortSignal): Promise<ComputerResult | undefined> {
@@ -826,7 +863,7 @@ export class ComputerResources {
       const since = baseline?.observation_id ?? frame!.observation_id;
       if (diff.pixels && frame!.observation_id !== since) diff.pixels.since = frame!.observation_id;
       // The change list replaces the full overview: only crops of the changed area are shown.
-      const crops = latest ? await cropImages(frame!.png, latest.png, diff) : [];
+      const crops = latest ? await cropImages(frame!.png, latest.png, diff, result) : [];
       return session.presentObservation(windowRef!, { ...result, content: [...result.content.filter(block => block.type !== "image"), ...crops], details: { ...result.details, changes: { since, diff } } }, signal);
     }
     if (view.kind === "state" && result.details.status === "observed") {
@@ -951,8 +988,11 @@ export class ComputerResources {
 
   /** Search permitted discovery metadata or the current collected UI without another native walk; the receipt names its machine. */
   async search(address: ComputerAddress, cwd: string, query: string, limit?: number, signal?: AbortSignal): Promise<ComputerResult> {
+    const discovery = address.kind === "machine" && (address.part === "windows" || address.part === "apps");
+    if (discovery) await this.machineSession(cwd, address.ref, signal);
     const result = await this.activity(address, this.place(address), "read", signal,
-      () => this.searchAt(address, cwd, query, limit, signal), this.isDomObservation(address) ? "page" : "native", true);
+      () => this.searchAt(address, cwd, query, limit, signal), this.isDomObservation(address) ? "page" : "native", true,
+      { eligible: discovery, connect: discovery });
     const windows = result.details.state?.windows;
     if (Array.isArray(windows)) {
       const listed = new Set<string>();
@@ -1075,7 +1115,7 @@ export class ComputerResources {
     const output: Extract<Content, { type: "image" }> = { type: "image", data: image.toString("base64"), mimeType: "image/png" };
     const presented = await session.presentViewport(viewport.window_ref, output, captured, clipped, signal);
     if (presented.details.status !== "observed") return presented;
-    return { content: [{ type: "text", text }, output],
+    return { content: [{ type: "text", text }, inheritPreview(output, captured)],
       details: { ...captured.details, ...presented.details, status: "observed", viewport: details } };
   }
   /**
@@ -1088,7 +1128,7 @@ export class ComputerResources {
     const existing = this.viewports.get(viewportSource(address.ref, address.name));
     if (existing) this.viewport(address);
     const place = this.place(address);
-    return this.activity(address, place, "read", signal, () => this.viewAt(address, cwd, given, existing, place, signal), "native", true);
+    return this.activity(address, place, "read", signal, () => this.viewAt(address, cwd, given, existing, place, signal), "native", true, { anchor: true });
   }
 
   private async viewAt(address: Extract<ComputerAddress, { kind: "viewport" }>, cwd: string, given: Partial<PixelBox>,
@@ -1187,14 +1227,15 @@ export class ComputerResources {
     if (viewport && plan.space !== undefined) throw new ComputerRequestError("space does not apply in a viewport: its points are pixels of the viewport's image.");
     const place = this.place(address);
     const session = await this.sessionFor(cwd, { window_ref: address.ref }, signal);
-    const browser = session.isBrowserWindow(address.ref);
-    const page = usesPage(plan, browser, !!viewport) && (!plan.then || usesPage(plan.then, browser, !!viewport));
-    return this.activity(address, place, activityKind(plan.label), signal,
-      () => this.inputAt(address.ref, session, plan, cwd, place, signal, viewport), page ? "page" : "native");
+    return this.inputAt(address, session, plan, cwd, place, signal, viewport);
   }
 
-  private async inputAt(window: string, session: ComputerSession, plan: InputPlan, cwd: string, place: Place | undefined,
-    signal?: AbortSignal, viewport?: Viewport): Promise<ComputerResult> {
+  private async inputAt(address: ComputerAddress & { ref: string }, session: ComputerSession,
+    plan: InputPlan, cwd: string, place: Place | undefined, signal?: AbortSignal, viewport?: Viewport): Promise<ComputerResult> {
+    const window = address.ref;
+    const runStep = (step: InputPlan) => this.activity(address, place, activityKind(step.label), signal,
+      () => this.inputStep(window, session, step, cwd, signal, viewport),
+      usesPage(step, session.isBrowserWindow(window), !!viewport) ? "page" : "native", false, { eligible: true });
     const started = performance.now();
     // The first step spends native hints. Bind a unique continuation before changing the first target.
     let follow = plan.then;
@@ -1207,13 +1248,19 @@ export class ComputerResources {
         details: { status: "refused", mode: this.getMode(), window_ref: window }, isError: true });
       follow = { ...follow, target, ...(session.isBrowserWindow(window) && !viewport ? { space: "window" as const } : {}) };
     }
-    let result = await this.inputStep(window, session, plan, cwd, signal, viewport);
+    let result = await runStep(plan);
     // A follow-up such as Enter after typing runs only after the first part was delivered.
     if (follow && result.details.status === "delivered") {
       // Keys that follow input which needed the focus need it too.
       if (result.details.action_capability?.requested_delivery === "foreground") follow = { ...follow, foreground: true };
-      const next = await this.inputStep(window, session, follow, cwd, signal, viewport);
-      result = { ...next, content: [...result.content, ...next.content] };
+      const prior = result.details.action_attempts ?? [];
+      try {
+        const next = await runStep(follow);
+        const offset = (prior.at(-1)?.step ?? 0) + 1;
+        const attempts = [...prior, ...(next.details.action_attempts ?? []).map(row => ({ ...row, step: row.step + offset }))];
+        result = { ...next, content: [...result.content, ...next.content],
+          details: { ...next.details, ...(attempts.length ? { action_attempts: attempts } : {}) } };
+      } catch (error) { result = afterDispatchError(result, error); }
     }
     return this.stamp(place, ComputerResources.watched(result, session.markWatches(window, plan.label, started, performance.now())));
   }
@@ -1379,12 +1426,20 @@ export class ComputerResources {
     if (!structural && !background || result.details.status !== "refused" || capability?.background !== "unavailable" || capability.code === "background_uipi_blocked") return result;
     // A ref acted on a capture without the viewport's pixels; its retry point is in the window's latest image.
     // The structural retry goes to the window in the background and can take the foreground from there.
-    const again = await this.nativeStep(window, session, structural ? { ...retry(), real: true } : { ...retry(), foreground: true }, cwd, signal, box ? viewport : undefined);
+    let again: ComputerResult;
+    try {
+      again = await this.nativeStep(window, session, structural ? { ...retry(), real: true } : { ...retry(), foreground: true }, cwd, signal, box ? viewport : undefined);
+    } catch (error) { return afterDispatchError(result, error); }
+    const prior = result.details.action_attempts ?? [];
+    const offset = (prior.at(-1)?.attempt ?? 0) + 1;
+    const attempts = [...prior, ...(again.details.action_attempts ?? []).map(row => ({ ...row, attempt: row.attempt + offset }))];
     const delivered = again.details.status === "delivered";
+    const deliveredForeground = delivered && again.details.action_capability?.actual_delivery === "foreground";
     const note = structural ? `No UI Automation pattern of the target carried this ${plan.label}, so this call ${delivered ? "sent" : "attempted"} it as input to the window.`
-      : `This window does not take this ${plan.label} in the background${capability.code === "background_occluded" ? " while another window covers the point" : ""}, so this call ${delivered ? "took" : "tried to take"} the focus for it.`;
+      : `This window does not take this ${plan.label} in the background${capability.code === "background_occluded" ? " while another window covers the point" : ""}, so this call ${deliveredForeground ? "took the focus for it" : "requested a foreground retry"}.`;
     return { ...again, content: [{ type: "text", text: note }, ...again.content],
-      ...(viewport ? { details: { ...again.details, viewport: again.details.viewport ?? result.details.viewport } } : {}) };
+      details: { ...again.details, ...(attempts.length ? { action_attempts: attempts } : {}),
+        ...(viewport ? { viewport: again.details.viewport ?? result.details.viewport } : {}) } };
   }
 
   /** The element of a ref in the window's current observation. */
@@ -1397,14 +1452,27 @@ export class ComputerResources {
   async perform(address: ComputerAddress, cwd: string, value: string, signal?: AbortSignal): Promise<ComputerResult> {
     const place = this.place(address);
     const run = () => this.performAt(address, cwd, value, signal);
-    if (!place || !this.openHost(place.machine)?.desktopActivity?.active) return this.stamp(place, await run());
-    const action = commandObject(value).action;
+    if (!place) return this.stamp(place, await run());
+    const command = commandObject(value);
+    const action = command.action;
+    const nativeOpen = !place.sandbox && action === "open" && (address.kind === "app" || (address.kind === "machine" && !address.part));
+    if (nativeOpen) {
+      // Validate the actual launch before starting its host or publication.
+      if (address.kind === "machine") {
+        const target = openTarget(command, "on that machine");
+        if (typeof target !== "string" && this.getMode() === "safe") return this.stamp(place, await run());
+      } else only(command, ["action"]);
+      await this.machineSession(cwd, place.machine, signal);
+    }
     const kind = activityKind(action);
     // Launching a guest can still touch the host (opening or refocusing a sandbox window), so only established
     // guests are reported as direct. A native attach can also ask the user for approval in a desktop window.
     const route = action === "open_sandbox" || action === "open_session" ? "separate_desktop"
-      : this.isDomObservation(address) ? "page" : kind === "wait" ? "auto" : "native";
-    return this.stamp(place, await this.activity(address, place, kind, signal, run, route, ["wait", "files", "clipboard", "record"].includes(kind)));
+      : this.isDomObservation(address) || action === "open_browser" || action === "attach_browser" ? "page" : kind === "wait" ? "auto" : "native";
+    return this.stamp(place, await this.activity(address, place, kind, signal, run, route,
+      ["wait", "files", "clipboard", "record"].includes(kind),
+      { eligible: !["files", "clipboard", "other"].includes(kind) && action !== "webview2_debugging",
+        connect: nativeOpen, anchor: nativeOpen }));
   }
   private async performAt(address: ComputerAddress, cwd: string, value: string, signal?: AbortSignal, viewport?: PixelBox): Promise<ComputerResult> {
     if (address.kind === "sandbox") {
@@ -1502,7 +1570,7 @@ export class ComputerResources {
     }
     const result = await this.act(address, snapshot, value, cwd, signal);
     if (!follow || !window) return result;
-    return this.followUp(window, snapshot, result, follow, cwd, signal);
+    return this.followUp(window, snapshot, result, follow, cwd, signal).catch(error => afterDispatchError(result, error));
   }
 
   /** Dispatch one action against its observation: Playwright for DOM observations, CUA otherwise. */
@@ -1639,7 +1707,7 @@ export class ComputerResources {
       previous = current;
     }
     if (scope && diff?.pixels) diff.pixels.space = "viewport";
-    return { successor, diff, crops: diff && first && latest ? await cropImages(first, latest, diff) : [] };
+    return { successor, diff, crops: diff && first && latest ? await cropImages(first, latest, diff, successor) : [] };
   }
 
   /**
@@ -1713,16 +1781,19 @@ export class ComputerResources {
     const box = element.bounds.window_image;
     if (follow) follow = await this.withFrame({ ...follow, ...(box ? { focus: { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) } } : {}) },
       window, observation.details.observation_id, cwd);
-    const finish = (result: ComputerResult) => follow ? this.followUp(window, before, result, follow, cwd, signal) : Promise.resolve(result);
+    const finish = (result: ComputerResult) => follow
+      ? this.followUp(window, before, result, follow, cwd, signal).catch(error => afterDispatchError(result, error)) : Promise.resolve(result);
     this.retire(observation.details.observation_id!);
     const result = await session.act(nativeCommand as Action, signal);
     const prefix = { type: "text" as const, text: `Target ${describe} resolved to ${named}.` };
     if ((action !== "check" && action !== "uncheck") || result.details.status !== "delivered") return finish({ ...result, content: [prefix, ...result.content] });
     // Like Playwright's check(): confirm the new state, and say so when the app did not change it.
-    const after = await this.resolveNative(window, session, selector, { timeout_ms: 2_000, enabled: false, stable: false, describe }, signal);
-    const state = "element" in after ? checkedState(after.element) : null;
-    return finish(state === (action === "check") ? { ...result, content: [prefix, ...result.content, { type: "text", text: `It is now ${action}ed.` }] }
-      : done("unknown", `${prefix.text} The click was delivered, but the element is ${state === null ? "no longer readable" : state === "mixed" ? "mixed" : state ? "checked" : "unchecked"} afterwards. Read the window before deciding; do not replay blindly.`));
+    const after = await this.resolveNative(window, session, selector, { timeout_ms: 2_000, enabled: false, stable: false, describe }, signal)
+      .catch(() => undefined);
+    const state = after && "element" in after ? checkedState(after.element) : null;
+    if (state === (action === "check")) return finish({ ...result, content: [prefix, ...result.content, { type: "text", text: `It is now ${action}ed.` }] });
+    const unknown = done("unknown", `${prefix.text} The click was delivered, but the element is ${state === null ? "no longer readable" : state === "mixed" ? "mixed" : state ? "checked" : "unchecked"} afterwards. Read the window before deciding; do not replay blindly.`);
+    return finish({ ...unknown, details: { ...unknown.details, action_attempts: result.details.action_attempts } });
   }
 
 }

@@ -19,6 +19,7 @@ import { notifyWindowObserver, notifyHighlight, shownTypedText, type WindowObser
 import { screenRect, elementRegion, windowImageMapping, windowRegion, nativeClickPoint, type ScreenRect } from "./highlight-geometry.ts";
 import { observationSource, sourceIdentity, type ObservationSource, type SourceIdentity, type NativePlatform } from "./observation-source.ts";
 import { actionCapability, type ActionCapability } from "./action-capability.ts";
+import { browserAttempt, nativeAttempt, type ActionAttempt } from "./action-attempt.ts";
 import { DEFAULT_MAX_LONG_EDGE, FULL_RESOLUTION, nativeImageCap, type CuaVisionSettings } from "./cua-image-settings.ts";
 import { REMOTE_DESKTOP_DISPLAY, type DisplayMode } from "./display-mode.ts";
 import { WEBVIEW2_DEBUGGING, type MachineHost, type ProcessHealth, type TextLine } from "./machine-host.ts";
@@ -33,7 +34,8 @@ import { WebError, type WebAction, type WebBrowser, type WebLauncher, type WebLa
 import { ATTACH_APPROVAL_MS } from "./browser-command-line.ts";
 import { derivedPng, pageFramePng } from "./web-capture.ts";
 import type { Derive, PageFrame } from "./web-geometry.ts";
-import type { DesktopAction, DesktopActivity, DesktopActivityStatus } from "./desktop-activity.ts";
+import type { DesktopAction, DesktopActivity, DesktopActivityStatus, DesktopWindowCaption } from "./desktop-activity.ts";
+import { hasPreviewCoverage, markPreview } from "./desktop-activity-preview.ts";
 
 /** Native Windows address. Models use session window references instead. */
 export interface WindowTarget { pid: number; window_id: number }
@@ -106,6 +108,7 @@ export interface Driver {
   visuals?: WindowObserver;
   desktopActivity?: DesktopActivity;
   beginDesktopActivity?(intent: string, signal?: AbortSignal): Promise<DesktopActivityStatus>;
+  connectDesktopActivity?(signal?: AbortSignal): Promise<boolean>;
   call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<DriverResult>;
   identity(target: WindowTarget, create: boolean, signal?: AbortSignal): Promise<string | undefined>;
   /**
@@ -196,6 +199,7 @@ export interface ComputerResult {
     source?: ObservationSource;
     source_identity?: SourceIdentity;
     action_capability?: ActionCapability;
+    action_attempts?: ActionAttempt[];
     agent_image?: Record<string, unknown>;
     page_frame?: PageFrame;
     highlight?: HighlightResult;
@@ -243,6 +247,7 @@ interface WindowState { id: string; nativeId: string; kind: "restore" | "managem
 /** The unannotated pixels of a window's latest capture with pixels, kept as the baseline of its next pixel comparison. */
 export interface WindowFrame { observation_id: string; png: Buffer; size: { maxLongEdge: number; scale: number } }
 interface WindowEntry { ref: string; target: WindowTarget; identity: string; owned: boolean; pendingApproval?: boolean; attachingApproval?: boolean; observation?: Observation;
+  desktopCaption?: { epoch: number; title?: string; app?: string };
   visualBounds?: ScreenRect;
   /** Size of the window's latest image capture: points of typed input are in its pixels. Outlives the observation. */
   seen?: { width: number; height: number };
@@ -250,6 +255,12 @@ interface WindowEntry { ref: string; target: WindowTarget; identity: string; own
 interface App { name: string; launch_path?: string; bundle_id?: string; kind?: string }
 /** A watch of a window: its growing sequence, when its clock started, the actions noted in it and how to stop it. */
 interface Watching { window_ref: string; watching: string; sequence?: FrameSequence; started: number; marks: FrameMark[]; stop: AbortController; finished: boolean; done: Promise<FrameSequence> }
+function activityCaptionText(value: unknown, limit: number): string | undefined {
+  if (typeof value !== "string") return;
+  const singleLine = value.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+  return [...singleLine].slice(0, limit).join("").trim() || undefined;
+}
+
 /** A discovery query: `regex:<pattern>` is a case-insensitive regular expression, anything else a case-insensitive substring. */
 export function textMatcher(query?: string): (text: string) => boolean {
   if (!query) return () => true;
@@ -407,12 +418,30 @@ export class ComputerSession {
     return this.queue(async () => this.driver.beginDesktopActivity?.(intent, signal) ?? "unsupported");
   }
 
+  connectDesktopActivity(signal?: AbortSignal): Promise<boolean> {
+    return this.driver.connectDesktopActivity?.(signal) ?? Promise.resolve(false);
+  }
+
   /** A display-only hint. Native validates this marker and the current window before drawing it. */
   desktopActivityWindow(ref: string): DesktopAction["window"] {
     const entry = this.entries.get(ref);
-    if (!entry || !/^PiComputerUse\.[a-f\d]{32}:\d+:\d+$/i.test(entry.identity)) return;
+    if (!entry || !this.allowed(entry) || !/^PiComputerUse\.[a-f\d]{32}:\d+:\d+$/i.test(entry.identity)) return;
     const { pid, window_id } = entry.target;
     return { pid, window_id, identity: entry.identity };
+  }
+
+  /** Use only metadata from an admitted result or discovery of this same window lifetime. */
+  desktopActivityCaption(ref: string, result: ComputerResult): DesktopWindowCaption | undefined {
+    const target = this.desktopActivityWindow(ref);
+    const entry = this.entries.get(ref);
+    const epoch = this.desktopActivity?.metadataEpoch;
+    if (!target || !entry || epoch === undefined) return;
+    const seen = result.details.window_ref === ref && !result.details.dom ? result.details.state : undefined;
+    const cached = entry.desktopCaption?.epoch === epoch ? entry.desktopCaption : undefined;
+    const title = seen && Object.hasOwn(seen, "window_title") ? activityCaptionText(seen.window_title, 120) : cached?.title;
+    const app = seen && Object.hasOwn(seen, "app_name") ? activityCaptionText(seen.app_name, 64) : cached?.app;
+    entry.desktopCaption = { epoch, title, app };
+    return { target, ...(title ? { title } : {}), ...(app ? { app } : {}) };
   }
 
   private overviewSettings(): CuaVisionSettings {
@@ -434,18 +463,20 @@ export class ComputerSession {
       text_truncated: e.text_truncated || (e.name?.length ?? 0) > 128 || (e.value?.length ?? 0) > 128 })) };
     const projection = visibleUi && { ui_elements: visibleUi.elements.length, full_ui_elements: extra.ui!.elements.length,
       note: "Plain text shows at most 30 elements with 128-character names/values. Use structured ui or local search/scope for the rest." };
+    // The provider shows attempts separately, so they do not crowd older fields out of this JSON projection.
+    const { action_attempts: _attempts, ...plain } = details;
     // The aria snapshot follows the JSON as plain YAML instead of an escaped string.
-    const display = extra.dom ? { ...details, dom: { ...extra.dom, snapshot: undefined } } : extra.sequence ? { ...details, sequence: { ...extra.sequence, source: extra.sequence.frames[0]?.source,
+    const display = extra.dom ? { ...plain, dom: { ...extra.dom, snapshot: undefined } } : extra.sequence ? { ...plain, sequence: { ...extra.sequence, source: extra.sequence.frames[0]?.source,
       frames: extra.sequence.frames.map(frameSummary) }, text_projection: { note: "Frame summaries only; full per-frame source metadata is in the structured sequence resource." } }
-      : extra.selected_frames ? { ...details, source: extra.selected_frames[0]?.source, selected_frames: extra.selected_frames.map(frameSummary),
+      : extra.selected_frames ? { ...plain, source: extra.selected_frames[0]?.source, selected_frames: extra.selected_frames.map(frameSummary),
         text_projection: { note: "Frame summaries only; full per-frame source metadata accompanies each structured frame." } }
-      : visibleUi ? { ...details, ui: visibleUi, text_projection: projection,
+      : visibleUi ? { ...plain, ui: visibleUi, text_projection: projection,
       state: state && Object.fromEntries(Object.entries(state).filter(([key]) => !["elements", "tree_markdown", "_note"].includes(key))),
       agent_image: extra.agent_image && { ...extra.agent_image, annotation: extra.agent_image.annotation && {
-        ...(extra.agent_image.annotation as Record<string, unknown>), labels: undefined } } } : details;
+        ...(extra.agent_image.annotation as Record<string, unknown>), labels: undefined } } } : plain;
     const pretty = JSON.stringify(display, null, 2);
     const json = pretty.length <= 24_000 ? pretty : JSON.stringify(display);
-    const visible = json.length <= 24_000 ? json : extra.sequence || extra.selected_frames ? JSON.stringify({ ...details,
+    const visible = json.length <= 24_000 ? json : extra.sequence || extra.selected_frames ? JSON.stringify({ ...plain,
       ...(extra.sequence ? { sequence: { ...extra.sequence, source: extra.sequence.frames[0]?.source, frames: extra.sequence.frames.slice(0, 5).map(frameSummary) } } : {}),
       ...(extra.selected_frames ? { selected_frames: extra.selected_frames.slice(0, 5).map(frameSummary) } : {}),
       text_projection: { note: "Plain text shows five frame summaries. Full metadata is available in the structured result.", metadata_omitted: true } })
@@ -608,6 +639,7 @@ export class ComputerSession {
         const matches = textMatcher(query);
         const windows = [];
         const owned = [...this.entries.values()].filter(entry => entry.owned);
+        const epoch = this.desktopActivity?.metadataEpoch;
         const nativeWindows = (this.getMode() === "safe" && !owned.length) || (this.scope.launchedOnly && !this.launched.size) ? [] : await this.list(signal);
         for (const native of nativeWindows) {
           if (this.scope.launchedOnly && !this.launched.has(native.pid as number)) continue;
@@ -618,6 +650,8 @@ export class ComputerSession {
             ? known && await this.current(known.ref, signal)
             : await this.register(native as unknown as WindowTarget, signal);
           if (this.getMode() === "safe" && (!entry || !entry.owned)) continue;
+          if (entry && epoch !== undefined && epoch === this.desktopActivity?.metadataEpoch && this.allowed(entry))
+            entry.desktopCaption = { epoch, title: activityCaptionText(native.title, 120), app: activityCaptionText(native.app_name, 64) };
           windows.push({ ...native, ...(entry ? { ...this.addressed(entry, native.virtual_desktop), owned: entry.owned } : { unavailable: this.driver.windowLifetime === false ? `window_lifetime_unavailable: ${this.platform}. Window control is deferred; no reusable-ID substitute.` : "Cannot establish window lifetime identity.",
             source_identity: this.domained(sourceIdentity({ session_id: this.sessionId, pid: native.pid as number, window_id: native.window_id as number }, null, undefined, this.platform)) }) });
         }
@@ -1593,6 +1627,8 @@ export class ComputerSession {
     if (!this.allowed(entry) || signal?.aborted) { entry.observation = undefined; entry.detail = undefined; return this.result("refused", "Observation revoked or cancelled during annotation; pixels withheld."); }
     highlight = quiet || deferPresentation ? undefined : await notifyWindowObserver(this.observer, entry.target, entry.identity, state.window_bounds, signal, undefined, rendered.image);
     if (!this.allowed(entry) || signal?.aborted) { entry.observation = undefined; entry.detail = undefined; return this.result("refused", "Observation revoked or cancelled; pixels withheld."); }
+    if (rendered.image.type === "image" && hasUi && this.host && !entry.web && hasPreviewCoverage(state, !!query))
+      markPreview(rendered.image, entry.ref);
     const metadata = this.imageMetadata([rendered.image], state, settings);
     const message = hasUi
       ? `Fresh full window observation: ${ui!.elements.length} UI elements; ${rendered.annotation.labels.length} image hints. Structure ${ui!.complete === true ? "complete" : ui!.complete === false ? "partial" : "completeness unknown"}; paint freshness is unverified. Hints belong to this observation only.`
@@ -1723,14 +1759,8 @@ export class ComputerSession {
       const entry = await this.webEntry(ref, signal);
       if (!("ref" in entry)) return entry;
       if (entry.dom?.id !== id) return this.result("refused", "This DOM observation is no longer current. Read the window with dom again; nothing was sent.", undefined, this.addressed(entry));
-      entry.dom = undefined; entry.windowState = undefined; entry.observation = undefined; entry.detail = undefined;
-      try {
-        const observed = this.webObservation(entry, await entry.web!.page("act", action, signal));
-        await this.activity(entry, { kind: "action" }, signal, undefined, "delivered", presentationAction(action), presentationDetail(action));
-        if (!this.allowed(entry) || signal?.aborted) return this.result("unknown", "Action completed, but access ended or cancellation arrived; DOM withheld. Do not replay blindly.");
-        return this.result("delivered", `Playwright performed ${action.action}${action.target && action.action !== "evaluate" ? " after its actionability checks" : ""}. Check the fresh snapshot below for the application's response.`,
-          undefined, { ...this.addressed(entry), observation_id: observed.id, dom: observed.page });
-      } catch (error) { return this.webFailure(entry, error, true, signal, presentationAction(action), presentationDetail(action)); }
+      const description = `${action.action}${action.target && action.action !== "evaluate" ? " after its actionability checks" : ""}`;
+      return this.dispatchPageAction(entry, action, signal, undefined, `Playwright performed ${description}. Check the fresh snapshot below for the application's response.`);
     });
   }
 
@@ -1744,16 +1774,33 @@ export class ComputerSession {
       const entry = await this.webEntry(ref, signal);
       if (!("ref" in entry)) return entry;
       if (!this.allowed(entry)) return this.denied(ref);
-      entry.dom = undefined; entry.windowState = undefined; entry.observation = undefined; entry.detail = undefined;
-      const label = frameId ? "click" : presentationAction(action);
-      try {
-        const observed = this.webObservation(entry, await entry.web!.page("act", frameId ? { ...action, frameId } : action, signal));
-        await this.activity(entry, { kind: "action" }, signal, undefined, "delivered", label, presentationDetail(action));
-        if (!this.allowed(entry) || signal?.aborted) return this.result("unknown", "Action completed, but access ended or cancellation arrived; DOM withheld. Do not replay blindly.");
-        return this.result("delivered", `Playwright performed ${frameId ? "a page-image click" : action.action}. Check the fresh snapshot below for the page's response.`,
-          undefined, { ...this.addressed(entry), observation_id: observed.id, dom: observed.page });
-      } catch (error) { return this.webFailure(entry, error, true, signal, label, presentationDetail(action)); }
+      return this.dispatchPageAction(entry, action, signal, frameId,
+        `Playwright performed ${frameId ? "a page-image click" : action.action}. Check the fresh snapshot below for the page's response.`);
     });
+  }
+
+  private async dispatchPageAction(entry: WindowEntry, action: WebAction, signal: AbortSignal | undefined, frameId: string | undefined,
+    message: string): Promise<ComputerResult> {
+    entry.dom = undefined; entry.windowState = undefined; entry.observation = undefined; entry.detail = undefined;
+    const label = frameId ? "click" : presentationAction(action), typedText = presentationDetail(action);
+    const evidence = (outcome: ActionAttempt["outcome"]) => ({ action_attempts: [browserAttempt(action, frameId, outcome)] });
+    let workerReplied = false;
+    try {
+      const page = await entry.web!.page("act", frameId ? { ...action, frameId } : action, signal);
+      workerReplied = true;
+      if (typeof page?.snapshot !== "string") throw new Error("The browser worker returned an invalid DOM snapshot.");
+      const observed = this.webObservation(entry, page);
+      await this.activity(entry, { kind: "action" }, signal, undefined, "delivered", label, typedText);
+      if (!this.allowed(entry) || signal?.aborted) return this.result("unknown",
+        "Action completed, but access ended or cancellation arrived; DOM withheld. Do not replay blindly.", undefined, evidence("unknown"));
+      return this.result("delivered", message, undefined,
+        { ...this.addressed(entry), observation_id: observed.id, dom: observed.page, ...evidence("delivered") });
+    } catch (error) {
+      // A failure while handling the reply cannot prove that the worker sent nothing.
+      const failure = workerReplied ? new WebError(error instanceof Error ? error.message : String(error), false, true) : error;
+      const result = await this.webFailure(entry, failure, true, signal, label, typedText);
+      return { ...result, details: { ...result.details, ...evidence(result.details.status === "unknown" ? "unknown" : "refused") } };
+    }
   }
 
   /** Whether this window is a browser this session opened or attached, whose pages Playwright drives. */
@@ -2396,13 +2443,15 @@ export class ComputerSession {
         const started = performance.now();
         const trace = { total: commands.length, attempted: 0, completed: 0, elapsed_ms: 0,
           steps: [] as Record<string, unknown>[], stop_reason: "" };
+        const attempts: ActionAttempt[] = [];
         let inFlight = false;
         const finish = (result: ComputerResult, reason = "") => {
-          if (!batch) return result;
+          const evidence = attempts.length ? { action_attempts: attempts } : {};
+          if (!batch) return { ...result, details: { ...result.details, ...evidence } };
           trace.elapsed_ms = performance.now() - started; trace.stop_reason = reason;
           const status = result.details.status;
           return this.result(status, `Sequence ${status}: ${trace.completed}/${trace.total} steps delivered; ${trace.attempted} attempted in ${Math.round(trace.elapsed_ms)}ms. ${reason || "Observe again to verify application state."} Never replay the completed prefix.`,
-            { ...(result.details.state ?? {}), sequence: trace }, { ...this.addressed(entry), ...(result.details.highlight ? { highlight: result.details.highlight } : {}) });
+            { ...(result.details.state ?? {}), sequence: trace }, { ...this.addressed(entry), ...evidence, ...(result.details.highlight ? { highlight: result.details.highlight } : {}) });
         };
         try {
           let capture = observed.captureId;
@@ -2425,7 +2474,7 @@ export class ComputerSession {
             const typedElement = observed.ui?.elements.find(element => step.element_token ? element.element_token === step.element_token : element.focused);
             const focusedElement = observed.ui?.elements.find(element => element.focused);
             const typedText = ["type_text", "set_value"].includes(step.action)
-              ? !typedElement?.password ? shownTypedText(step.text) : undefined
+              ? typedElement && !typedElement.password ? shownTypedText(step.text) : undefined
               : presentationDetail(step, !batch && step.action !== "timeline" && !!focusedElement && !focusedElement.password);
             let highlight = await notifyWindowObserver(this.observer, entry.target, entry.identity, observed.bounds, signal, mark, undefined, activityAction, undefined, typedText);
             if (signal?.aborted) return finish(this.result("refused", "Cancelled during action mark; input was not dispatched."), "Cancelled during action mark.");
@@ -2450,6 +2499,7 @@ export class ComputerSession {
             this.nativeInputsInFlight++;
             let native: DriverResult;
             try {
+              attempts.push(nativeAttempt(index, name, args));
               native = await this.driver.call(name, args, nativeSignal);
               const effect = String(native.structuredContent?.effect), status = String(native.structuredContent?.status);
               if (yoloDispatch && ((native.isError && effect !== "refused" && status !== "refused") || ["unknown", "partial"].includes(status) || ["unknown", "partial"].includes(effect)))
@@ -2485,7 +2535,8 @@ export class ComputerSession {
             const receipt = isolatedPointerUnconfirmed && state.code === undefined ? { ...state, code: "isolated_pointer_unconfirmed" } : state;
             const pointerNote = isolatedPointerUnconfirmed ? "Windows did not confirm pointer input in this isolated session. Read the window before retrying." : "";
             row.status = status; inFlight = false;
-            const capability = actionCapability(step.action, name, delivery_mode ?? "background", status, receipt);
+            const capability = actionCapability(step.action, name, delivery_mode ?? "background", status, receipt,
+              { platform: this.driver.platform, message: nativeMessage });
             row.action_capability = capability;
             if (status === "delivered") trace.completed++;
             const resolvedPoint = status === "delivered" && step.x !== undefined && step.action === "click" && observed.bounds
@@ -2508,14 +2559,17 @@ export class ComputerSession {
               entry.lastAction = { reason: "In-flight pointer outcome was withheld after revocation or cancellation." };
               return finish(this.result("unknown", "Input was dispatched before revocation or cancellation. Do not replay blindly."), "In-flight outcome withheld after input.");
             }
+            attempts[attempts.length - 1] = nativeAttempt(index, name, args, status, capability);
             const cover = covering && await this.coverText(covering, signal);
             // A click that closed its window, such as OK in a dialog, names the window of the app the driver found in front.
             const after = status === "delivered" ? foregroundAfter(state.foreground_after) : undefined;
             const front = after && `The click closed this window; ${await this.windowName(after, signal)} of the same app is now in front.\n`;
             const returnedFocus = focusReturn(nativeMessage);
             const kept = returnedFocus?.note;
-            // An app can drop input that reaches its window in the background without any error.
-            const backgroundNote = status === "delivered" && !uia_only && (delivery_mode ?? "background") === "background" && capability.actual_delivery !== "foreground"
+            // Endpoint changes cannot distinguish a valid stroke from a posted press and release.
+            const backgroundNote = capability.limitation === "posted_drag_motion_unverified"
+              ? "Windows posted the drag. Some apps receive the endpoints but ignore motion while the button is held. Verify the stroke or drop in the app before sending more input.\n"
+              : status === "delivered" && !uia_only && (delivery_mode ?? "background") === "background" && capability.actual_delivery === "background"
               && capability.route !== "accessibility" && !isSemanticAction(step.action) && !isPointerMove(step.action)
               ? "The window got this input in the background, which an app can ignore without an error: when the window shows no change, repeat the action with foreground: true.\n" : "";
             const result = this.result(status, stopped ? `The human stopped computer use with Escape. ${status === "refused" ? "Nothing was sent." : "Input stopped part way; observe before anything else once computer use is on again."} Do not retry or work around it; tell the human and wait until they turn it on again with /computer-mode.`

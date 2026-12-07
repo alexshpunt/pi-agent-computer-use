@@ -21,13 +21,13 @@ test("a scoped preset preserves a legacy per-setting preview preference", async 
   expect(visuals.current()).toMatchObject({ preset: "full", previews: false });
 });
 
-test("desktop activity cues default to off and each one inherits independently", async () => {
+test("labelled cursors default to on, and each desktop cue inherits independently", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "cua-activity-")); dirs.push(root); process.env.PI_CODING_AGENT_DIR = path.join(root, "agent");
   const pi = { on: vi.fn(), registerCommand: vi.fn(), appendEntry: vi.fn(), sendMessage: vi.fn() } as unknown as ExtensionAPI;
   const ctx = { cwd: path.join(root, "project"), hasUI: true, isProjectTrusted: () => true, ui: { notify: vi.fn(), setStatus: vi.fn() } } as unknown as ExtensionCommandContext;
   const visuals = new VisualSettings(); visuals.restore({ preset: "full", pointer: false });
   const prefs = new PreferencesController(new CuaImageSettings(), visuals, registerComputerMode(pi));
-  expect(visuals.current()).toMatchObject({ activity_panel: false, activity_outlines: false, activity_cursors: false, pointer: false });
+  expect(visuals.current()).toMatchObject({ activity_panel: false, activity_outlines: false, activity_cursors: true, pointer: false });
   await prefs.set(ctx, "global", "activity_panel", true);
   await prefs.set(ctx, "global", "activity_cursors", true);
   await prefs.set(ctx, "project", "activity_outlines", true);

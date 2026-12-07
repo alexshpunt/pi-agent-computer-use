@@ -214,7 +214,8 @@ export class McpDriver implements Driver {
     private readonly visualSettings = new VisualSettings(), humanStop?: HumanStop, private readonly sessionLabel?: () => string | undefined,
     observeDesktop = true) {
     if (!config.endpoint) this.humanStop = humanStop;
-    if (observeDesktop && !config.endpoint && this.platform === "windows") this.desktopActivity = new DesktopActivity(visualSettings, () => this.sessionLabel?.());
+    if (observeDesktop && !config.endpoint && this.platform === "windows")
+      this.desktopActivity = new DesktopActivity(visualSettings, () => this.sessionLabel?.(), this.humanStop);
     if (this.humanStop && this.desktopActivity)
       this.stopSubscriptions.push(this.humanStop.onStop(() => { void this.desktopActivity?.end("interrupted"); }));
     this.presentation = new NativeVisuals(async (name, args) => {
@@ -223,7 +224,7 @@ export class McpDriver implements Driver {
       if (!this.nativeVisualsAvailable) return false;
       const result = CallToolResultSchema.parse(await this.client.callTool({ name, arguments: args }, undefined, { timeout: 2000 }));
       return !result.isError;
-    }, visualSettings);
+    }, visualSettings, () => this.desktopActivity?.sharedPresentation());
     this.visuals = this.presentation.flash;
     if (this.humanStop) this.stopSubscriptions.push(this.humanStop.onResume(() => {
       this.stoppedNatively = false;
@@ -240,12 +241,16 @@ export class McpDriver implements Driver {
     return this.windowIdentity?.identify(target, create, signal) ?? Promise.resolve(undefined);
   }
 
-  /** Only an explicit begin may open a connection for desktop activity. */
+  /** Reuse startup for an operation already taking the native driver route. */
+  async connectDesktopActivity(signal?: AbortSignal): Promise<boolean> {
+    if (!this.desktopActivity || this.activityClosed || this.humanStop?.stopped || signal?.aborted) return false;
+    try { await this.connect(signal); } catch { return false; }
+    return !this.activityClosed && !this.humanStop?.stopped && !signal?.aborted;
+  }
+
   async beginDesktopActivity(intent: string, signal?: AbortSignal): Promise<DesktopActivityStatus> {
     if (!this.desktopActivity) return "unsupported";
-    if (this.activityClosed || this.humanStop?.stopped || signal?.aborted) return "unavailable";
-    try { await this.connect(signal); } catch { return "unavailable"; }
-    if (this.activityClosed || this.humanStop?.stopped || signal?.aborted) return "unavailable";
+    if (!await this.connectDesktopActivity(signal)) return "unavailable";
     return this.activityConnection ? this.desktopActivity.begin(intent, signal) : "unsupported";
   }
 
@@ -286,7 +291,7 @@ export class McpDriver implements Driver {
       : await this.stdioTransport();
     this.transport = transport;
     const client = new Client({ name: "pi-agent-computer-use-poc", version: "0.0.0" });
-    client.onclose = () => { if (this.client === client) this.detachDesktopActivity(); };
+    client.onclose = () => { if (this.client === client) this.clearConnection(); };
     // The driver says at once when the human stops input, without waiting for a call.
     client.fallbackNotificationHandler = async notification => {
       if (this.client === client && notification.method === "notifications/cua/human_stop") this.reportStop();
@@ -325,11 +330,21 @@ export class McpDriver implements Driver {
       // A claim lives as long as the driver process that took it, so a replacement process takes this session's windows again.
       for (const [window, args] of this.claims) {
         const claimed = await client.callTool({ name: "claim_window", arguments: args }, undefined, { signal, timeout: 15_000 }).then(raw => CallToolResultSchema.parse(raw), () => undefined);
+        if (this.client !== client) throw new Error("Driver disconnected while restoring window claims.");
         if (!claimed || claimed.isError || (claimed.structuredContent as { status?: unknown } | undefined)?.status !== "claimed") this.claims.delete(window);
       }
       signal?.throwIfAborted();
-      if (!this.activityClosed && this.desktopActivity && tools.some(tool => tool.name === "agent_desktop_activity" && tool.inputSchema.type === "object")) {
-        const connection: ActivityConnection = { send: async (message, timeout) => {
+      if (this.client !== client) throw new Error("Driver disconnected during startup.");
+      const activityTool = tools.find(tool => tool.name === "agent_desktop_activity" && tool.inputSchema.type === "object");
+      if (!this.activityClosed && this.desktopActivity && activityTool) {
+        const properties = activityTool.inputSchema.properties ?? {};
+        const operations = (properties.operation as { enum?: unknown } | undefined)?.enum;
+        const persistent = Array.isArray(operations) && operations.includes("status_update");
+        const richStatus = persistent && operations.includes("clear_status") && "window_caption" in properties && "last_action" in properties;
+        const presentationProperties = tools.find(tool => tool.name === "present_agent_activity")?.inputSchema.properties ?? {};
+        const sharedCards = persistent && "desktop_generation" in presentationProperties && "desktop_sequence" in presentationProperties;
+        const cardPreviews = sharedCards && richStatus && operations.includes("preview_update") && "preview" in properties;
+        const connection: ActivityConnection = { persistent, richStatus, sharedCards, cardPreviews, send: async (message, timeout) => {
           if (this.client !== client) return false;
           const result = CallToolResultSchema.parse(await client.callTool({ name: "agent_desktop_activity", arguments: { ...message } }, undefined, { timeout }));
           return !result.isError && result.structuredContent?.status !== "ignored";
@@ -375,9 +390,13 @@ export class McpDriver implements Driver {
    */
   private driverVariables(): Record<string, string> {
     const label = this.sessionLabel?.()?.replace(/[^\p{L}\p{N} ._-]/gu, "").trim().slice(0, 28);
+    // Startup verifies the shipped bundle before passing the interactive HUD opt-in to it.
+    const shippedWindows = this.bundledWindows && this.config.bundled?.source === shippedRuntime.source;
+    const experimentalOverride = this.config.driverOverride && process.env.CUA_DESKTOP_ACTIVITY_INTERACTIVE === "1";
     return { CUA_DRIVER_RS_TELEMETRY_ENABLED: "false", CUA_DRIVER_RS_UPDATE_CHECK: "false",
       ...(this.envelopes ? { CUA_DRIVER_MCP_ENVELOPES: "1" } : {}), DO_NOT_TRACK: "1",
-      ...(this.desktopActivity ? { CUA_DESKTOP_ACTIVITY: "1" } : {}),
+      ...(this.desktopActivity ? { CUA_DESKTOP_ACTIVITY: "1", CUA_PERSISTENT_DESKTOP_CURSOR: "1" } : {}),
+      ...(this.desktopActivity && (shippedWindows || experimentalOverride) ? { CUA_DESKTOP_ACTIVITY_INTERACTIVE: "1" } : {}),
       CUA_ESCAPE_STOP: this.config.escapeStop === false ? "0" : "1", CUA_FOCUS_RETURN: "1", CUA_SHARED_INPUT_LOCK: "1", ...(label ? { CUA_SESSION_LABEL: label } : {}),
       CUA_DRIVER_ALLOW_DEBUGGING_LAUNCH: "1" };
   }
@@ -520,8 +539,7 @@ export class McpDriver implements Driver {
     this.activityConnection = undefined;
   }
 
-  /** End the driver process; the next call starts a new one. */
-  private async closeClient(): Promise<void> {
+  private clearConnection(): { client: Client | undefined; transport: Transport | undefined } {
     this.detachDesktopActivity();
     this.nativeVisualsAvailable = false;
     this.peekMinimized = false;
@@ -531,6 +549,12 @@ export class McpDriver implements Driver {
     this.transport = undefined;
     this.nativeTools = undefined;
     this.connectedVersion = undefined;
+    return { client, transport };
+  }
+
+  /** End the driver process; the next call starts a new one. */
+  private async closeClient(): Promise<void> {
+    const { client, transport } = this.clearConnection();
     try { await client?.close(); }
     finally { await transport?.close(); }
   }

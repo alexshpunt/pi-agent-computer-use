@@ -265,6 +265,7 @@ test("the maximum stroke sequence returns every measured step as readable JSON",
   if (content.type !== "text") throw Error("Missing receipt");
   const readable = JSON.parse(content.text.slice(content.text.indexOf("{")));
   expect(readable.state.sequence.steps).toHaveLength(32);
+  expect(result.details.action_attempts?.map(row => [row.step, row.attempt])).toEqual(Array.from({ length: 32 }, (_, i) => [i, 0]));
 });
 test("sequence stops if admission uses the remaining elapsed budget", async () => {
   const f = await fixture(); let now = 0, checks = 0;

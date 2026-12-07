@@ -34,6 +34,51 @@ test("previews contain the supplied output image and validated physical source, 
   visuals.close();
 });
 
+test("a persistent card accepts only delivered details from its admitted action", async () => {
+  const send = vi.fn(async (_name: string, _args: Record<string, unknown>) => true);
+  const scope = { connection: {}, generation: 7, sequence: 4, epoch: 0, admitted: true };
+  const settings = new VisualSettings();
+  const visuals = new NativeVisuals(send, settings, () => scope);
+  const action = { ...frame, mark: { kind: "action" as const }, action: "type_text", typedText: "synthetic input" };
+  try {
+    expect(await visuals.flash(frame)).toEqual({ status: "skipped" });
+    expect(await visuals.flash(action)).toEqual({ status: "skipped" });
+    expect(await visuals.flash({ ...action, outcome: "refused" })).toEqual({ status: "skipped" });
+    scope.admitted = false;
+    expect(await visuals.flash({ ...action, outcome: "delivered" })).toEqual({ status: "skipped" });
+    scope.admitted = true;
+    expect(await visuals.flash({ ...action, outcome: "delivered" })).toEqual({ status: "queued" });
+    await tick();
+    expect(send.mock.calls).toEqual([["present_agent_activity", {
+      generation: 1, desktop_generation: 7, desktop_sequence: 4, kind: "action", source: { ...frame.target, identity: frame.identity, bounds: frame.bounds },
+      action: "type_text", typed_text: "synthetic input", outcome: "delivered",
+    }]]);
+    settings.update({ typed_text: false });
+    expect(await visuals.flash({ ...action, outcome: "delivered" })).toEqual({ status: "skipped" });
+    settings.clear();
+    await tick();
+    expect(send.mock.calls.at(-1)).toEqual(["present_agent_activity", { kind: "clear", desktop_generation: 7, desktop_sequence: 4, generation: 3 }]);
+  } finally { visuals.close(); }
+});
+
+test("queued details do not cross a connection replacement even when the generation number matches", async () => {
+  let release!: () => void;
+  const send = vi.fn(async (_name: string, _args: Record<string, unknown>) => { await new Promise<void>(resolve => { release = resolve; }); return true; });
+  let scope = { connection: {}, generation: 1, sequence: 1, epoch: 0, admitted: true };
+  const visuals = new NativeVisuals(send, new VisualSettings(), () => scope);
+  const action = { ...frame, mark: { kind: "action" as const }, action: "type_text", typedText: "synthetic input",
+    outcome: "delivered" as const };
+  try {
+    await visuals.flash(action);
+    await tick();
+    await visuals.flash(action);
+    scope = { ...scope, connection: {} };
+    release();
+    await tick();
+    expect(send).toHaveBeenCalledOnce();
+  } finally { visuals.close(); }
+});
+
 test("presentation requests fit the native MCP receiver even when the observed PNG is large", async () => {
   const send = vi.fn(async (_name: string, _args: Record<string, unknown>) => true);
   const visuals = new NativeVisuals(send);

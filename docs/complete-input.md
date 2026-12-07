@@ -27,7 +27,9 @@ The typed tools choose delivery from the target (see [Input](computer-resources.
 
 ## Bounded sequences
 
-One overview may admit one sequence of known-target `key`, `hotkey`, `type_text`, `select_all`, `drag`, `click`, `double_click` or `right_click` steps. The entire list is validated before any input. Every drag is a complete stroke with release at the end. Without `via`, it follows the existing straight route. There are no nested sequences or scroll steps inside this batch.
+One overview may admit one sequence of known-target `key`, `hotkey`, `type_text`, `select_all`, `drag`, `click`, `double_click` or `right_click` steps. The entire list is validated before any input. Each drag step requests a press, movement and release; without `via`, the path is straight. There are no nested sequences or scroll steps inside this batch.
+
+Some Windows apps receive the endpoints of a posted drag but ignore motion while the button is held. The receipt for that route warns that held motion is unverified. A `delivered` receipt or changed endpoint does not verify a complete stroke. Check the stroke or drop in the app before sending more input.
 
 Bounds:
 

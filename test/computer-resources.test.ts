@@ -2,15 +2,19 @@ import { expect, test, vi } from "vitest";
 import sharp from "sharp";
 import { computerSource } from "../src/computer-address.ts";
 import { ComputerResources, requireComputerAddress } from "../src/computer-resources.ts";
-import { clickPlan, pressPlan, scrollPlan, typePlan } from "../src/computer-tools.ts";
+import { clickPlan, dragPlan, pressPlan, scrollPlan, timelinePlan, typePlan } from "../src/computer-tools.ts";
+import { actionOutcome } from "../src/computer-renderers.ts";
+import { computerAction, computerEffect, presentComputerResult } from "../src/provider.ts";
 import { ComputerSession, type ComputerMode, type Content, type Driver, type DriverResult } from "../src/session.ts";
+import { DesktopActivity, type ActivityConnection, type DesktopActivityMessage } from "../src/desktop-activity.ts";
+import { VisualSettings } from "../src/native-visuals.ts";
 
 const cwd = "/synthetic-computer-fixture";
 const address = requireComputerAddress;
 const inputNames = new Set(["type_text", "click", "press_key", "hotkey", "scroll", "scroll_at", "drag", "semantic_action"]);
 
-async function fixture() {
-  let mode: ComputerMode = "yolo", lifetime: string | undefined = "native-life", serial = 0;
+async function fixture(platform?: Driver["platform"], initialLifetime = "native-life") {
+  let mode: ComputerMode = "yolo", lifetime: string | undefined = initialLifetime, serial = 0;
   let outcome: DriverResult | ((name: string, args: Record<string, unknown>) => DriverResult) = { content: [], structuredContent: { effect: "confirmed" } };
   let afterInput: (() => void) | undefined;
   let liveBounds = { x: 80, y: 90, width: 500, height: 320 };
@@ -18,7 +22,7 @@ async function fixture() {
   const image: Content = { type: "image", mimeType: "image/png", data: raw.toString("base64") };
   const jpeg: Content = { type: "image", mimeType: "image/jpeg", data: (await sharp(raw).extract({ left: 80, top: 60, width: 40, height: 20 }).jpeg().toBuffer()).toString("base64") };
   const driver: Driver = {
-    identity: vi.fn(async () => lifetime), close: vi.fn(async () => {}),
+    platform, identity: vi.fn(async () => lifetime), close: vi.fn(async () => {}),
     call: vi.fn<Driver["call"]>(async (name, args) => {
       if (name === "list_windows") return { content: [], structuredContent: { windows: [{ pid: 42, window_id: 91 }] } };
       if (name === "get_window_state") return { content: [image], structuredContent: {
@@ -38,7 +42,7 @@ async function fixture() {
     }),
   };
   const session = new ComputerSession(driver, () => mode);
-  const resources = new ComputerResources(async () => session, async () => session.close());
+  const resources = new ComputerResources(async () => session, async () => session.close(), undefined, undefined, () => mode);
   const listed = await session.windows();
   const ref = (listed.details.state!.windows as { window_ref: string }[])[0].window_ref;
   const window = address(computerSource("window", ref));
@@ -56,6 +60,236 @@ async function fixture() {
     setOutcome(value: typeof outcome) { outcome = value; }, afterInput(value: () => void) { afterInput = value; },
     setBounds(value: typeof liveBounds) { liveBounds = value; } };
 }
+
+test("desktop discovery starts activity and live Read or Open supplies the window anchor", async () => {
+  const f = await fixture("windows");
+  const marker = "PiComputerUse.0123456789abcdef0123456789abcdef:42:1";
+  f.setLifetime(marker);
+  const publisher = new DesktopActivity(new VisualSettings(), () => "Scratch");
+  const messages: DesktopActivityMessage[] = [];
+  f.driver.desktopActivity = publisher;
+  f.driver.connectDesktopActivity = async () => {
+    if (!publisher.persistent) publisher.attach({ persistent: true, async send(message) { messages.push(message); return true; } });
+    return true;
+  };
+  try {
+    expect((await f.resources.read(address("computer:session"), cwd))).toBeUndefined();
+    expect(messages).toEqual([]);
+    const discovered = await f.resources.search(address("computer:machine/local/windows"), cwd, "");
+    expect(discovered.details.status).toBe("listed");
+    const [{ window_ref }] = discovered.details.state!.windows as { window_ref: string }[];
+    expect(messages.map(message => message.operation)).toEqual(["configure", "begin", "status_update", "action_start", "action_end"]);
+    expect(f.captures()).toHaveLength(0);
+
+    const opened = address(computerSource("window", window_ref));
+    const read = await f.resources.read(opened, cwd, ["ui"]);
+    expect(read?.details.status).toBe("observed");
+    const observed = messages.at(-1);
+    expect(observed).toEqual({ operation: "status_update", generation: 1, sequence: 2, name: "Scratch",
+      pi_pid: process.pid, window: { window_id: 91, pid: 42, identity: marker } });
+    const cached = address(computerSource("observation", read!.details.observation_id!));
+    expect((await f.resources.read(cached, cwd, ["ui"]))?.details.status).toBe("observed");
+    expect(messages.at(-1)).toBe(observed);
+    expect(f.captures()).toHaveLength(1);
+
+    const native = vi.mocked(f.driver.call);
+    const original = native.getMockImplementation()!;
+    let launched = false;
+    native.mockImplementation(async (name, args, signal) => {
+      if (name === "launch_app") {
+        launched = true;
+        return { content: [], structuredContent: { pid: 42 } };
+      }
+      if (name === "list_windows" && launched)
+        return { content: [], structuredContent: { windows: [{ pid: 42, window_id: 91 }, { pid: 42, window_id: 92 }] } };
+      if (name === "get_window_status") return { content: [], structuredContent: {
+        ...args, state_id: "fixture-state", minimized: false, visible: true,
+        foreground_at_target: false, keyboard_focus_at_target: false,
+      } };
+      const result = await original(name, args, signal);
+      return name === "get_window_state" && args.window_id === 92
+        ? { ...result, structuredContent: { ...result.structuredContent, window_id: 92 } } : result;
+    });
+    const launch = await f.resources.perform(address("computer:machine/local"), cwd,
+      JSON.stringify({ action: "open", path: "C:\\Fixture\\Owned.exe", args: [] }));
+    expect(launch.details.status).toBe("observed");
+    expect(messages.at(-1)).toEqual({ operation: "status_update", generation: 1, sequence: 3, name: "Scratch",
+      pi_pid: process.pid, window: { window_id: 92, pid: 42, identity: marker } });
+    expect(f.captures()).toHaveLength(2);
+
+    f.driver.windowRestore = true;
+    expect((await f.resources.read(opened, cwd, ["state"]))?.details.status).toBe("observed");
+    expect(messages.at(-1)).toMatchObject({ operation: "status_update", sequence: 4, window: { window_id: 91, identity: marker } });
+    expect(f.captures()).toHaveLength(2);
+
+    const viewport = address(computerSource("window", launch.details.window_ref!) + "/detail");
+    expect((await f.resources.view(viewport, cwd, { x: 10, y: 10, width: 40, height: 20 })).details.status).toBe("observed");
+    expect(messages.at(-1)).toMatchObject({ operation: "status_update", sequence: 5, window: { window_id: 92, identity: marker } });
+    await publisher.end("completed");
+    expect((await f.resources.read(viewport, cwd))?.details.status).toBe("observed");
+    expect(messages.at(-1)).toMatchObject({ operation: "status_update", generation: 2, sequence: 2, window: { window_id: 92, identity: marker } });
+    expect(f.captures()).toHaveLength(4);
+  } finally { publisher.dispose(); }
+});
+
+test("desktop captions use the final native Read and only cache metadata for the exact window", async () => {
+  const f = await fixture("windows");
+  const marker = "PiComputerUse.0123456789abcdef0123456789abcdef:42:1";
+  f.setLifetime(marker);
+  const settings = new VisualSettings();
+  const publisher = new DesktopActivity(settings, () => "Scratch");
+  const messages: DesktopActivityMessage[] = [];
+  f.driver.desktopActivity = publisher;
+  publisher.attach({ persistent: true, richStatus: true, async send(message) { messages.push(message); return true; } });
+  f.driver.connectDesktopActivity = async () => true;
+  const native = vi.mocked(f.driver.call);
+  const original = native.getMockImplementation()!;
+  let withTitle = true;
+  native.mockImplementation(async (name, args, signal) => {
+    if (name === "list_windows") return { content: [], structuredContent: { windows: [
+      { pid: 42, window_id: 91, title: "Listed title", app_name: "Editor.exe" },
+      { pid: 42, window_id: 92 },
+    ] } };
+    const result = await original(name, args, signal);
+    if (name !== "get_window_state") return result;
+    return { ...result, structuredContent: { ...result.structuredContent, window_id: args.window_id,
+      ...(args.window_id === 91 && withTitle ? { window_title: "Live\n\u202e title" } : {}) } };
+  });
+  const read = (ref: string) => f.resources.read(address(computerSource("window", ref)), cwd, ["ui"]);
+  try {
+    const listed = await f.resources.search(address("computer:machine/local/windows"), cwd, "");
+    const [first, second] = listed.details.state!.windows as { window_ref: string }[];
+    expect(f.captures()).toHaveLength(0);
+    await read(first.window_ref);
+    expect(messages.at(-1)).toMatchObject({ operation: "status_update", last_action: { kind: "read", receipt: "observed" },
+      window_caption: { target: { pid: 42, window_id: 91, identity: marker }, title: "Live title", app: "Editor.exe" } });
+    await read(second.window_ref);
+    const secondUpdate = messages.at(-1);
+    expect(secondUpdate?.operation === "status_update" && secondUpdate.window_caption)
+      .toEqual({ target: { pid: 42, window_id: 92, identity: marker } });
+    settings.clear();
+    withTitle = false;
+    await read(first.window_ref);
+    const postClear = messages.at(-1);
+    expect(postClear?.operation === "status_update" && postClear.window_caption)
+      .toEqual({ target: { pid: 42, window_id: 91, identity: marker } });
+    expect(f.captures()).toHaveLength(3);
+  } finally { publisher.dispose(); }
+});
+
+test("a native input timeline restarts desktop activity without claiming a pointer receipt", async () => {
+  const f = await fixture("windows");
+  const publisher = new DesktopActivity(new VisualSettings(), () => "Scratch");
+  const messages: DesktopActivityMessage[] = [];
+  f.driver.desktopActivity = publisher;
+  const connection = { persistent: true, async send(message: DesktopActivityMessage) { messages.push(message); return true; } };
+  publisher.attach(connection);
+  const native = vi.mocked(f.driver.call);
+  const original = native.getMockImplementation()!;
+  const correlations: (number | undefined)[] = [];
+  native.mockImplementation(async (name, args, signal) => {
+    if (name !== "input_timeline") return original(name, args, signal);
+    correlations.push(publisher.id(connection));
+    return { content: [], structuredContent: { effect: "confirmed" } };
+  });
+  try {
+    await f.read();
+    expect(await publisher.begin("First desktop task")).toBe("begun");
+    expect(await f.resources.endDesktopActivity("local")).toBe("ended");
+    messages.length = 0;
+    const plan = timelinePlan({ window: f.window.source, events: [
+      { at_ms: 0, type: "key_down", key: "Up" }, { at_ms: 10, type: "key_up", key: "Up" },
+    ] });
+    expect((await f.resources.input(f.window, cwd, plan)).details.status).toBe("delivered");
+    expect(messages).toContainEqual({ operation: "begin", generation: 2, intent: "Working on the desktop" });
+    const admitted = messages.find(message => message.operation === "action_start");
+    expect(admitted).toMatchObject({ kind: "other", location: "desktop" });
+    expect(correlations).toEqual([admitted!.id]);
+  } finally { publisher.dispose(); }
+});
+
+test("the first live window Read after publisher loss starts fresh activity, but a cached Read does not", async () => {
+  const marker = "PiComputerUse.0123456789abcdef0123456789abcdef:42:1";
+  const f = await fixture("windows", marker);
+  const publisher = new DesktopActivity(new VisualSettings(), () => "Scratch");
+  const connection = (messages: DesktopActivityMessage[]): ActivityConnection => ({
+    persistent: true, richStatus: true, sharedCards: true,
+    async send(message) { messages.push(message); return true; },
+  });
+  const first: DesktopActivityMessage[] = [], replacement: DesktopActivityMessage[] = [];
+  const original = connection(first), next = connection(replacement);
+  f.driver.desktopActivity = publisher;
+  publisher.attach(original);
+  try {
+    expect((await f.resources.search(address("computer:machine/local/windows"), cwd, "")).details.status).toBe("listed");
+    f.driver.connectDesktopActivity = vi.fn(async () => { publisher.attach(next); return true; });
+    const view = await f.read(["ui"]);
+    const initialPresentation = publisher.sharedPresentation();
+    expect(initialPresentation?.connection).toBe(original);
+    expect(f.driver.connectDesktopActivity).not.toHaveBeenCalled();
+
+    publisher.detach(original);
+    expect((await f.resources.read(view.observation, cwd, ["ui"]))?.details.status).toBe("observed");
+    expect(f.driver.connectDesktopActivity).not.toHaveBeenCalled();
+    expect(replacement).toEqual([]);
+
+    await f.read(["ui"]);
+    expect(f.driver.connectDesktopActivity).toHaveBeenCalledOnce();
+    expect(publisher.sharedPresentation()).toMatchObject({ connection: next, generation: 1 });
+    expect(replacement.map(message => message.operation)).toEqual([
+      "configure", "begin", "status_update", "action_start", "action_end", "status_update",
+    ]);
+    expect(replacement.at(-1)).toMatchObject({
+      name: "Scratch", pi_pid: process.pid, window: { window_id: 91, pid: 42, identity: marker },
+    });
+    expect(f.captures()).toHaveLength(2);
+  } finally { publisher.dispose(); }
+});
+
+test("Safe-mode path launch refuses before using the presentation connection", async () => {
+  const f = await fixture("windows");
+  const publisher = new DesktopActivity(new VisualSettings(), () => "Scratch");
+  f.driver.desktopActivity = publisher;
+  f.driver.connectDesktopActivity = vi.fn(async () => true);
+  f.setMode("safe");
+  try {
+    const result = await f.resources.perform(address("computer:machine/local"), cwd,
+      JSON.stringify({ action: "open", path: "C:\\Fixture\\Owned.exe", args: [] }));
+    expect(result.details.status).toBe("refused");
+    expect(f.driver.connectDesktopActivity).not.toHaveBeenCalled();
+    expect(f.driver.call).not.toHaveBeenCalledWith("launch_app", expect.anything(), expect.anything());
+  } finally { publisher.dispose(); }
+});
+
+test("display discovery starts desktop activity only when it can run", async () => {
+  const f = await fixture("windows");
+  const publisher = new DesktopActivity(new VisualSettings(), () => "Scratch");
+  const messages: DesktopActivityMessage[] = [];
+  f.driver.desktopActivity = publisher;
+  f.driver.selectedDisplays = true;
+  f.driver.connectDesktopActivity = vi.fn(async () => {
+    publisher.attach({ persistent: true, async send(message) { messages.push(message); return true; } });
+    return true;
+  });
+  const native = vi.mocked(f.driver.call);
+  const original = native.getMockImplementation()!;
+  native.mockImplementation(async (name, args, signal) => name === "list_displays" ? { content: [], structuredContent: {
+    platform: "windows", topology_id: "fixture-topology", displays: [{ display_id: "fixture-display", monitor_handle: "0x10001",
+      monitor_device_paths: [], bounds: { x: 0, y: 0, width: 500, height: 320 }, work_area: { x: 0, y: 0, width: 500, height: 300 },
+      primary: true, scale_factor: 1, dpi: null }],
+  } } : original(name, args, signal));
+  try {
+    const displays = address("computer:machine/local/displays");
+    f.setMode("safe");
+    expect((await f.resources.read(displays, cwd))?.details.status).toBe("refused");
+    expect(f.driver.connectDesktopActivity).not.toHaveBeenCalled();
+    f.setMode("yolo");
+    expect((await f.resources.read(displays, cwd))?.details.status).toBe("listed");
+    expect(messages.map(message => message.operation)).toEqual(["configure", "begin", "status_update", "action_start", "action_end"]);
+    expect(messages.filter(message => "window" in message)).toEqual([]);
+    expect(f.captures()).toHaveLength(0);
+  } finally { publisher.dispose(); }
+});
 
 test("uncertain YOLO profile cleanup remains a Safe-mode blocker after session release", async () => {
   const f = await fixture();
@@ -100,6 +334,43 @@ test.each(["refused", "unknown"] as const)("a native %s receipt consumes the pro
   const captured = f.captures().length;
   await expect(f.resources.perform(view.observation, cwd, command)).rejects.toThrow(/expired|no longer current/i);
   expect(f.inputs()).toHaveLength(1); expect(f.captures()).toHaveLength(captured);
+});
+
+const postedDrag = "Sent, effect not verified: Posted drag to pid 42 from window-pixel (96, 171) → (386, 171), screen (176, 261) → (466, 261) in 800ms / 20 steps.";
+
+test.each([
+  { label: "Windows posted drag with an ambiguous structured route", platform: "windows", foreground: false, route: "global_input",
+    mode: "unknown", message: postedDrag, warning: true, status: "delivered" },
+  { label: "Windows posted drag with a structured background receipt", platform: "windows", foreground: false, route: "posted",
+    mode: "background", message: "", warning: true, status: "delivered" },
+  { label: "Windows explicit foreground drag", platform: "windows", foreground: true, route: "global_input",
+    mode: "foreground", message: "Sent, effect not verified: Sent drag via SendInput on pid 42.", warning: false, status: "delivered" },
+  { label: "Windows background request without route evidence", platform: "windows", foreground: false, route: "global_input",
+    mode: "unknown", message: "", warning: false, status: "delivered" },
+  { label: "non-Windows drag", platform: "macos", foreground: false, route: "global_input",
+    mode: "unknown", message: postedDrag, warning: false, status: "delivered" },
+  { label: "partial Windows posted drag", platform: "windows", foreground: false, route: "posted",
+    mode: "background", message: postedDrag, warning: false, status: "unknown" },
+] as const)("$label reports dispatch separately from the stroke and never replays input", async ({ platform, foreground, route, mode, message, warning, status }) => {
+  const f = await fixture(platform);
+  await f.read();
+  f.setOutcome({ content: [{ type: "text", text: message }], structuredContent: {
+    summary: message, effect: status === "unknown" ? "partial" : "unverifiable", route, delivery: { mode },
+  } });
+  const window = f.window.source;
+  const plan = dragPlan({ window, from: { x: 96, y: 171 }, to: { x: 386, y: 171 }, duration_ms: 800, ...(foreground ? { foreground: true } : {}) });
+  const action = await computerAction(f.resources, window, "drag", () => f.window,
+    address => f.resources.input(address, cwd, plan));
+  expect(action.script).toMatchObject({ outcome: status, application_effect: "unverified",
+    action_attempts: [{ outcome: status, observed_route: route === "posted" ? "native_input" : "unknown",
+      requested_delivery: foreground ? "foreground" : "background", observed_delivery: mode }] });
+  expect(f.inputs()).toHaveLength(1);
+  expect(action.summary).not.toContain("repeat the action with foreground: true");
+  expect(action.script.text).toBe(action.summary);
+  expect(action.script.text.includes("while the button is held")).toBe(warning);
+
+  const view = actionOutcome({ details: { metadata: { semanticAction: action.data } } }, action.script.outcome === "unknown");
+  expect(view.notes?.some(note => note.text.includes("held motion unverified")) ?? false).toBe(warning);
 });
 
 test("cached observations reject acquisition options instead of pretending to apply them", async () => {
@@ -271,6 +542,9 @@ test.each(["native-partial", "in-flight-cancel"] as const)("%s preserves the att
   // A cancelled sequence lets its current step finish and reports it; a native partial step stays unknown.
   expect(result.details.status).toBe(interruption === "native-partial" ? "unknown" : "refused");
   expect(result.details.state).toMatchObject({ sequence: { total: 2, attempted: 1, completed: interruption === "native-partial" ? 0 : 1, steps: [{ action: "type_text" }] } });
+  expect(result.details.action_attempts).toMatchObject([
+    { step: 0, attempt: 0, operation: "type_text", outcome: interruption === "native-partial" ? "unknown" : "delivered" },
+  ]);
   expect(f.inputs()).toHaveLength(1); expect(f.inputs()[0][1]).toMatchObject({ text: "first prefix" });
   const captured = f.captures().length;
   await expect(f.resources.perform(view.observation, cwd, command)).rejects.toThrow(/expired|no longer current/i);
@@ -300,7 +574,14 @@ test("a click on a ref goes through UI Automation only, and no pattern means inp
   view = await f.read();
   const posted = await f.resources.input(f.window, cwd, clickPlan({ window: f.window.source, target: view.hint! }));
   expect(posted.details.status).toBe("delivered");
+  expect(posted.details.action_attempts).toEqual([
+    { step: 0, attempt: 0, operation: "click", requested_route: "native_uia", observed_route: "unknown",
+      requested_delivery: "background", observed_delivery: "unknown", outcome: "refused", code: "background_unavailable" },
+    { step: 0, attempt: 1, operation: "click", requested_route: "native_input", observed_route: "unknown",
+      requested_delivery: "background", observed_delivery: "unknown", outcome: "delivered", code: null },
+  ]);
   expect(posted.content[0]).toEqual({ type: "text", text: "No UI Automation pattern of the target carried this click, so this call sent it as input to the window." });
+  expect(presentComputerResult(posted)).not.toContain("got this input in the background");
   const [refused, sent] = f.inputs().slice(1);
   expect(refused[1]).toMatchObject({ uia_only: true, delivery_mode: "background" });
   expect(sent[0]).toBe("click");
@@ -318,7 +599,7 @@ test("a window that refuses background input gets the action with the focus take
   expect(clicked.details.status).toBe("delivered");
   expect(clicked.content.slice(0, 2)).toEqual([
     { type: "text", text: "No UI Automation pattern of the target carried this click, so this call sent it as input to the window." },
-    { type: "text", text: "This window does not take this click in the background, so this call took the focus for it." }]);
+    { type: "text", text: "This window does not take this click in the background, so this call requested a foreground retry." }]);
   expect(f.inputs().map(([, args]) => [(args as { delivery_mode?: string }).delivery_mode, "uia_only" in (args as object)])).toEqual([
     ["background", true], ["background", false], ["foreground", false]]);
   // Keys too; the Enter after typed text follows the focus the text needed.
@@ -326,8 +607,26 @@ test("a window that refuses background input gets the action with the focus take
   const before = f.inputs().length;
   const typed = await f.resources.input(f.window, cwd, typePlan({ window: f.window.source, text: "hi", submit: true }));
   expect(typed.details.status).toBe("delivered");
+  expect(typed.details.action_attempts?.map(item => [item.step, item.attempt, item.operation, item.requested_delivery, item.outcome])).toEqual([
+    [0, 0, "type_text", "background", "refused"], [0, 1, "type_text", "foreground", "delivered"], [1, 0, "press_key", "foreground", "delivered"],
+  ]);
   expect(f.inputs().slice(before).map(([name, args]) => [name, (args as { delivery_mode?: string }).delivery_mode])).toEqual([
     ["type_text", "background"], ["type_text", "foreground"], ["press_key", "foreground"]]);
+});
+
+test("a refused submit does not erase the delivered text or claim that nothing was applied", async () => {
+  const f = await fixture();
+  f.setOutcome(name => name === "press_key" ? { isError: true, content: [], structuredContent: { effect: "refused", code: "background_uipi_blocked" } }
+    : { content: [], structuredContent: { route: "posted", delivery: { mode: "background" }, effect: "unverifiable" } });
+  await f.read();
+  const result = await f.resources.input(f.window, cwd, typePlan({ window: f.window.source, text: "hi", submit: true }));
+  expect(result.details.status).toBe("refused");
+  expect(result.details.action_attempts).toMatchObject([
+    { step: 0, attempt: 0, operation: "type_text", observed_route: "native_input", observed_delivery: "background", outcome: "delivered" },
+    { step: 1, attempt: 0, operation: "press_key", observed_route: "unknown", observed_delivery: "unknown", outcome: "refused" },
+  ]);
+  expect(computerEffect(result)).toBe("unknown");
+  expect(f.inputs().map(([name]) => name)).toEqual(["type_text", "press_key"]);
 });
 
 test("a refusal for an elevated window is the answer: taking the focus does not pass Windows' integrity barrier", async () => {
@@ -359,6 +658,8 @@ test("triple clicks and right or middle double clicks reach a native window as c
 test("points and keys go to the window in the background; foreground: true takes the focus for that action", async () => {
   const f = await fixture();
   (f.driver as Driver & { coordinateScroll: boolean }).coordinateScroll = true;
+  f.setOutcome((name, args) => ({ content: [], structuredContent: { effect: "confirmed",
+    ...(name === "click" ? { route: "posted", delivery: { mode: args.delivery_mode } } : {}) } }));
   await f.read();
   const clicked = await f.resources.input(f.window, cwd, clickPlan({ window: f.window.source, x: 100, y: 70 }));
   expect(clicked.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("repeat the action with foreground: true") });
