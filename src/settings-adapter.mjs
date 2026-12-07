@@ -43,9 +43,9 @@ const GROUPS = [
     bool("action", "Action guide", "Mark the action point on screenshots.", false),
   ] },
   { id: "activity", title: "Desktop activity", rows: [
-    bool("activity_panel", "Desktop activity list", "Show working, inactive and recently ended agents, and whether anyone is using shared input.", false),
+    bool("activity_panel", "Desktop activity list", "Show working and recently ended agents, and whether anyone is using shared input.", false),
     bool("activity_outlines", "Agent window outlines", "Mark the window each agent is working in.", false),
-    bool("activity_cursors", "Labelled agent cursors", "Keep each agent's labelled cursor at its last confirmed desktop position.", true),
+    bool("activity_cursors", "Labelled agent cursors", "Show each agent's labelled cursor at its last confirmed desktop position while it works.", true),
   ] },
   { id: "visuals", title: "Action visuals", advanced: true, rows: [
     option("preset", "Visual preset", "Off hides action visuals and the persistent cursor. Subtle shows activity cues, with previews off unless you turn them on. Full shows cues and previews.", "full",
