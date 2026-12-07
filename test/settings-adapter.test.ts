@@ -159,7 +159,7 @@ describe("values", () => {
 
   it("refuses what Computer Use would refuse, without writing and without echoing the value", async () => {
     const bad: Array<[string, unknown]> = [["cap", 63], ["cap", 4097], ["cap", 100.5], ["cap", "1000"], ["scale", 0.04], ["scale", 1.01], ["scale", "0.5"], ["opacity", -0.01], ["opacity", 1.01], ["opacity", null],
-      ["mode", "Safe"], ["mode", true], ["preset", "loud"], ["quality", "ultra"], ["escape", "yes"], ["hints", 1], ["activity_cursors", "on"], ["typed_text", null]];
+      ["mode", "Safe"], ["mode", true], ["preset", "loud"], ["quality", "ultra"], ["escape", "yes"], ["hints", 1], ["activity_cursors", "switch-7431"], ["typed_text", null]];
     for (const [rowId, value] of bad) {
       const error = await adapter.set(ctx(), { rowId, scope: "global", value, expectedRevision: undefined }).catch((caught: unknown) => caught) as { code: string; message: string; details: { rowId: string; reason: string } };
       expect(error.code, rowId).toBe("INVALID_VALUE");
