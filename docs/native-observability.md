@@ -14,6 +14,8 @@ Open `/computer-settings` to view the current settings and choose a visual prese
 
 The panel also controls individual categories, opacity, quality and reduced motion.
 
+Herdr Settings > Pi extensions > Computer Use edits the same scoped files as this panel (`computer-use-settings.json` in the agent folder and `.pi/computer-use-settings.json` in a trusted project). Its changes apply after Pi reloads.
+
 Action cards show available key combinations and pointer details. Printable keys are shown only when a native observation identifies a non-password focused element; otherwise they are omitted unless part of a non-text shortcut. `keyboard` and `typed_text` must both be on for keyboard details and typed text. Typed text is sent only when the observed target or focused field is known and is not reported as a password field. Pointer and scroll details follow their respective visual settings. Control characters show as spaces, and only the last 200 characters are sent.
 
 `opacity` is 0..1. `quality` is `performance`, `balanced` or `high`. Scoped visual preferences override older session-branch preferences. Where no scoped value exists, navigating to another branch restores that branch's preference. Visual settings do not change Safe/YOLO, capture sizing, input delivery or permission checks.
