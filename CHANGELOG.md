@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.5 — 2026-12-07
+
+### Added
+
+- Each Pi session keeps one labelled cursor on the interactive Windows desktop. It appears with the first live native read or action and follows the last window the agent read or opened until a confirmed pointer action sets its position. When that window minimizes or closes, the cursor stays at its last verified point. It takes no focus and is excluded from captures. After 2 minutes without activity it fades as inactive; it disappears after 10 minutes or when the session ends. Turn it off with **Labelled agent cursors** in the Computer Use settings or with the `off` visual preset.
+- Click an agent's cursor to expand its status card: session name and Pi PID, the last native window title and app, the final action receipt, the time since the last activity, and a thumbnail of the last eligible screenshot returned to the agent. A thumbnail is shown only when a complete accessibility walk of the same capture finds no password or unclassified edit fields; it is cleared when previews are turned off or access is revoked. The card never takes an extra capture.
+- **Desktop activity list** shows working, inactive and recently ended agents. It can be dragged and collapsed and remembers both.
+- Tool results and Codemode values include `action_attempts`: the ordered delivery attempts of an action, each with the requested route, the backend's evidence and any adapter retries. A delivered attempt does not verify the application's state.
+- Tool declarations describe action-specific targets and fallbacks, so agents try structured input before falling back to points.
+
+### Changed
+
+- The bundled Windows runtime is Cua Driver 0.73.1, built from source `d1a27bff` of the [alexshpunt/cua](https://github.com/alexshpunt/cua) fork. cua-spacesd is unchanged.
+- A Windows drag delivered in the background now warns that the app may receive only its endpoints, without the held movement between them. Use `foreground: true` for strokes.
+- Pi sessions that still run an older driver keep drawing their own desktop HUD until they reload. While one runs, the new cursors and list are click-through. Reload older Pi sessions before relying on input over the HUD.
+
+### Fixed
+
+- After the Windows driver exits, the next live native operation restarts it and restores the agent's cursor. The interrupted call is not replayed.
+
 ## 0.2.4 — 2026-11-29
 
 ### Added
