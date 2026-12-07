@@ -72,6 +72,7 @@ const schema = {
     title: "Computer Use",
     description: "Choose what the agent may control on your desktop, how its screenshots look and which cues you see.",
     storage: "computer-use-settings.json in the agent folder, and .pi/computer-use-settings.json in a project",
+    icon: "shield",
   },
   scopes: SCOPES,
   sections: GROUPS.map(group => ({
