@@ -4,7 +4,7 @@
 
 ### Changed
 
-- The bundled Windows runtime is [Cua Driver 0.73.6](https://github.com/alexshpunt/cua/releases/tag/pi-runtime-0.73.6-a0704837). It accepts browser CDP frames within the configured message budget, includes guide text in structured results, and stops a private worker by its shutdown deadline even if the request is dropped. cua-spacesd is unchanged.
+- The bundled Windows runtime is [Cua Driver 0.73.6](https://github.com/alexshpunt/cua/releases/tag/pi-runtime-0.73.6-a0704837). It accepts browser CDP frames within the configured message budget, includes guide text in structured results, and stops a private worker by its shutdown deadline even if the request is dropped.
 
 ## 0.2.6 — 2026-12-07
 
