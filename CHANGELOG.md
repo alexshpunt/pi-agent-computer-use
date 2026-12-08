@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.6 — 2026-12-07
+
+### Changed
+
+- An idle agent's labelled cursor, status card, thumbnail and list row now disappear 30 seconds after its last desktop activity instead of fading to inactive after 2 minutes and expiring after 10. An action still running keeps the agent visible, and the next action brings it back.
+- The bundled Windows runtime is Cua Driver 0.73.3, built from source `e5f2a0b6` of the [alexshpunt/cua](https://github.com/alexshpunt/cua) fork.
+
 ## 0.2.5 — 2026-12-07
 
 ### Added
