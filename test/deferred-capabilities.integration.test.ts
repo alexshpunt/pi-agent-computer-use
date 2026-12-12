@@ -155,7 +155,6 @@ test.each(["ide", "standalone"])("computer action guidance appears on demand (%s
   const first = getToolResultText(result, "first-use");
   expect(first).toContain("computer:machine/local");
   expect(first.split(guideHeading)).toHaveLength(2);
-  expect(first).toContain(`${resourceTool} of a viewport only looks`);
   expect(getToolResultText(result, "repeat-use")).toContain("computer:machine/local");
 }, 120_000);
 

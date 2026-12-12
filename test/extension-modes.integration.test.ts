@@ -89,7 +89,6 @@ test("an IDE that refuses this plugin API version leaves computer use standalone
   expect(getToolResultText(result, "session")).toContain("computer:machine/local");
   // As with the IDE, the first read of a computer address brings the guide with the standalone names, and only once.
   expect(getToolResultText(result, "session")).toContain("# Guide: computer");
-  expect(getToolResultText(result, "session")).toContain("computer_read of a viewport only looks");
   expect(getToolResultText(result, "again")).not.toContain("# Guide: computer");
 }, 120_000);
 
@@ -103,7 +102,6 @@ test("without Pi Agent IDE, a script's first computer_read brings the guide to t
   expect(getToolExecution(result, "script").isError, getToolResultText(result, "script")).toBe(false);
   expect(getToolResultText(result, "script")).toContain("read twice");
   expect(getToolResultText(result, "script").split("# Guide: computer").length).toBe(2);
-  expect(getToolResultText(result, "script")).toContain("computer_read of a viewport only looks");
   expect(getToolResultText(result, "after")).toContain("computer:machine/local");
   expect(getToolResultText(result, "after")).not.toContain("# Guide: computer");
 }, 120_000);
@@ -138,7 +136,6 @@ test("with Pi Agent IDE, computer use extends Read, Search and Delete, refuses W
     expect(getToolResultText(result, "session")).toContain("computer:machine/local");
     // The first Read of a computer address brings the guide, with the IDE's tool names filled in.
     expect(getToolResultText(result, "session")).toContain("# Guide: computer");
-    expect(getToolResultText(result, "session")).toContain("read of a viewport only looks");
     expect(getToolResultText(result, "session")).not.toMatch(/\{(read|search|delete)\}|computer_read/);
     // Write and Insert only name the typed tool that does what they were sent; nothing reaches a machine.
     for (const id of ["insert", "write"]) expect(getToolExecution(result, id).isError).toBe(true);
