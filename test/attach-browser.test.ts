@@ -27,6 +27,41 @@ function fixture(observer?: WindowObserver, desktopActivity?: DesktopActivity) {
   return { session, launch, browser, call, ref, setMode(value: ComputerMode) { mode = value; } };
 }
 
+test("pending browser work follows attachment and session close without duplicates", async () => {
+  const f = fixture();
+  try {
+    expect(f.session.pendingBrowsers()).toEqual([]);
+    const ref = await f.ref();
+    const before = Date.now();
+    expect((await f.session.attachBrowser(ref)).details.status).toBe("delivered");
+    const after = Date.now();
+    const [work] = f.session.pendingBrowsers();
+    expect(work).toMatchObject({ kind: "computer", state: "open", wakes: false });
+    expect(work.startedAt).toBeGreaterThanOrEqual(before);
+    expect(work.startedAt).toBeLessThanOrEqual(after);
+    expect((await f.session.attachBrowser(ref)).details.status).toBe("refused");
+    expect(f.session.pendingBrowsers()).toEqual([work]);
+  } finally { await f.session.close(); }
+  expect(f.session.pendingBrowsers()).toEqual([]);
+});
+
+test("pending browser work survives approval of an opened browser and clears on close", async () => {
+  const f = fixture();
+  f.setMode("safe");
+  try {
+    const before = Date.now();
+    const opened = await f.session.openBrowser({ browser: "chrome", profile: "agent" });
+    expect(opened.details.status).toBe("observed");
+    const [work] = f.session.pendingBrowsers();
+    expect(work).toMatchObject({ kind: "computer", state: "open", wakes: false });
+    expect(work.startedAt).toBeGreaterThanOrEqual(before);
+    expect(work.startedAt).toBeLessThanOrEqual(Date.now());
+    expect((await f.session.attachBrowser(opened.details.window_ref!)).details.status).toBe("delivered");
+    expect(f.session.pendingBrowsers()).toEqual([work]);
+  } finally { await f.session.close(); }
+  expect(f.session.pendingBrowsers()).toEqual([]);
+});
+
 test("desktop activity distinguishes browser page reads from native reads of the same window", async () => {
   const messages: DesktopActivityMessage[] = [];
   const activity = new DesktopActivity(new VisualSettings(), () => "Reader");

@@ -394,6 +394,10 @@ export class WebBrowser {
   private stderr = "";
   private readonly exited: Promise<void>;
   private alive = true;
+  private resourceOpen = true;
+
+  /** A closed browser or detached connection no longer keeps the session alive. */
+  get isOpen(): boolean { return this.alive && this.resourceOpen; }
 
   private constructor(private readonly child: ChildProcessWithoutNullStreams, private readonly runner?: CommandRunner) {
     this.exited = new Promise(resolve => child.once("close", () => {
@@ -412,9 +416,15 @@ export class WebBrowser {
       while ((end = this.buffer.indexOf("\n")) >= 0) {
         const line = this.buffer.slice(0, end);
         this.buffer = this.buffer.slice(end + 1);
-        let response: { id?: number; value?: unknown; error?: { name?: string; message?: string; code?: string } };
+        let response: { id?: number; event?: string; value?: unknown; error?: { name?: string; message?: string; code?: string } };
         try { response = JSON.parse(line); }
         catch { this.fail(new WebError("Browser worker wrote an invalid response.", false, true)); child.kill(); return; }
+        if (response.event === "browser-closed") {
+          if (!this.resourceOpen) continue;
+          this.resourceOpen = false;
+          void this.close().catch(() => undefined);
+          continue;
+        }
         const request = this.pending.get(response.id!);
         if (!request) continue;
         this.pending.delete(response.id!);
@@ -509,8 +519,14 @@ export class WebBrowser {
     });
   }
 
+  private closing?: Promise<void>;
+
   /** Close the browser and delete its profile, or detach from an attached one, then wait for the worker to exit. Idempotent. */
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    return this.closing ??= this.closeWorker();
+  }
+
+  private async closeWorker(): Promise<void> {
     let failure: unknown;
     if (this.alive) {
       await this.request("close", {}, undefined, 30_000).catch(error => { failure = error; });

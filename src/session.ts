@@ -359,6 +359,15 @@ export class ComputerSession {
    * Popup windows of the same process are ordinary native windows; their pages are reached as tabs of this browser.
    */
   private readonly browsers = new Map<string, WebBrowser>();
+  private readonly browserWork = new WeakMap<WebBrowser, { summary: string; startedAt: number }>();
+
+  /** One item per live browser or attachment, including those on remote machines. */
+  pendingBrowsers(): { kind: "computer"; summary: string; state: "open"; wakes: false; startedAt: number }[] {
+    return [...new Set(this.browsers.values())].flatMap(browser => {
+      const work = this.browserWork.get(browser);
+      return work && browser.isOpen !== false ? [{ kind: "computer" as const, ...work, state: "open" as const, wakes: false as const }] : [];
+    });
+  }
   private readonly unapprovedAgentBrowsers = new Set<WebBrowser>();
   private unapprovedAgentLaunches = 0;
   /** Native input already dispatched under the current policy, including long timelines on dialog windows. */
@@ -710,6 +719,7 @@ export class ComputerSession {
         if (windows.length !== 1) throw Error(`Expected one identifiable browser frame for process ${pid}, found ${windows.length}.`);
         const target = windows[0] as unknown as WindowTarget;
         this.browsers.set(`${target.pid}:${target.window_id}`, launched.browser);
+        this.browserWork.set(launched.browser, { summary: "Open browser", startedAt: Date.now() });
         const entry = await this.register(target, signal);
         if (!entry) throw Error("The browser window lifetime could not be established.");
         if (unapproved && this.getMode() !== "yolo") throw new Error("Mode changed while the unapproved browser was starting.");
@@ -790,6 +800,7 @@ export class ComputerSession {
         return this.result(cleanup === "confirmed" ? "refused" : "unknown", `The window, attachment or access mode changed while attaching; the connection was released (cleanup ${cleanup}).`, { operation: "attach_browser" });
       }
       this.browsers.set(`${entry.target.pid}:${entry.target.window_id}`, launched.browser);
+      if (!this.browserWork.has(launched.browser)) this.browserWork.set(launched.browser, { summary: "Attached browser", startedAt: Date.now() });
       entry.web = launched.browser;
       entry.pendingApproval = false;
       entry.attachingApproval = false;
@@ -2049,9 +2060,9 @@ export class ComputerSession {
         if (signal?.aborted) return this.result("refused", "Cancelled before closing the window.");
         const key = `${entry.target.pid}:${entry.target.window_id}`, browser = this.browsers.get(key);
         if (browser) {
-          this.browsers.delete(key);
           entry.web = undefined; entry.dom = undefined;
-          await browser.close();
+          try { await browser.close(); }
+          finally { this.browsers.delete(key); }
           this.unapprovedAgentBrowsers.delete(browser);
         }
         if (!this.host) {
@@ -2676,8 +2687,8 @@ export class ComputerSession {
       this.watchDirs.clear();
       this.entries.clear(); this.displayEntries.clear(); this.displayOverview = undefined; this.uiImages = []; this.sequences.clear();
       const browsers = [...this.browsers.values()];
-      this.browsers.clear();
       const cleanup = await Promise.allSettled(browsers.map(browser => browser.close()));
+      this.browsers.clear();
       browsers.forEach((browser, i) => { if (cleanup[i].status === "fulfilled") this.unapprovedAgentBrowsers.delete(browser); });
       const modes = [...this.replacedModes];
       this.replacedModes.clear();

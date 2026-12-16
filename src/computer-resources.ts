@@ -372,6 +372,15 @@ export class ComputerResources {
   /** Installed apps by opaque reference, each with the machine that listed it. */
   private readonly apps = new Map<string, { machine: string; id: string }>();
   private readonly sandboxes = new Map<string, OpenedSandbox>();
+  private readonly sandboxWork = new Map<string, { summary: string; startedAt: number }>();
+
+  /** Current resources, not the native runtime itself, hold the agent awake. */
+  pendingWork() {
+    const sessions = new Set([this.local, ...[...this.machines.values()].map(item => item.session),
+      ...[...this.sandboxes.values()].map(item => item.session), ...this.closingSessions]);
+    const sandboxes = [...this.sandboxWork.values()].map(work => ({ kind: "computer" as const, ...work, state: "open" as const, wakes: false as const }));
+    return [...sandboxes, ...[...sessions].flatMap(session => session?.pendingBrowsers() ?? [])];
+  }
   /** Started remote machines by name. The local machine is the session getSession returns. */
   private readonly machines = new Map<string, OpenedMachine>();
   /** Remote machines still starting, so concurrent first uses share one start. */
@@ -668,6 +677,7 @@ export class ComputerResources {
         details: { status: "delivered", mode: this.getMode(), machine: machine ?? LOCAL_MACHINE } };
     }
     this.sandboxes.set(sandbox.ref, sandbox);
+    this.sandboxWork.set(sandbox.ref, { summary: command.action === "open_session" ? "Isolated session" : "Sandbox", startedAt: Date.now() });
     const source = computerSource("sandbox", sandbox.ref);
     return { content: [{ type: "text", text: `${command.action === "open_session" ? "Isolated session" : "Sandbox"} ready: ${source}\n${sandbox.describe(source)}` }],
       details: { status: "delivered", mode: this.getMode(), sandbox_ref: sandbox.ref } };
@@ -683,7 +693,7 @@ export class ComputerResources {
     this.forget(sandbox.session);
     try { await sandbox.close(); }
     catch (error) { if (sandbox.session.hasUnapprovedAgentBrowser()) this.unconfirmedAgentCleanup = true; throw error; }
-    finally { this.closingSessions.delete(sandbox.session); }
+    finally { this.closingSessions.delete(sandbox.session); this.sandboxWork.delete(sandbox.ref); }
     return { content: [{ type: "text", text: `Sandbox ${computerSource("sandbox", sandbox.ref)} destroyed. Its windows and observations are gone.` }],
       details: { status: "closed", mode: this.getMode(), sandbox_ref: sandbox.ref } };
   }
