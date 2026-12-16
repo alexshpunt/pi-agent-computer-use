@@ -478,6 +478,12 @@ export async function registerComputerProvider(pi: ExtensionAPI, getSession: (cw
     markdown: fillToolNames(guide, IDE_TOOL_NAMES),
     triggers: ["read", "search"].map(tool => ({ tool, resourcePrefixes: ["computer:"] })) }]);
   const resources = new ComputerResources(getSession, closeSession, openSandbox, connectMachine, getMode);
+  pi.events.on("agent:pending-work", (value: unknown) => {
+    if (!value || typeof value !== "object") return;
+    const request = value as { version?: unknown; add?: unknown };
+    if (request.version !== 1 || typeof request.add !== "function") return;
+    for (const item of resources.pendingWork()) request.add(item);
+  });
   const describe = (source: string) => resources.describe(source);
   // Pi shutdown releases every machine, sandbox and session this computer use started.
   pi.on("session_shutdown", () => resources.closeAll().then(() => undefined));

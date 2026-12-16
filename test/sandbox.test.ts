@@ -313,6 +313,27 @@ async function routing() {
   return { hostDriver, guestDriver, resources, opened, close, sandboxSource: computerSource("sandbox", "sb-test") };
 }
 
+test("pending sandbox work persists during close and clears after cleanup", async () => {
+  const before = Date.now();
+  const f = await routing();
+  const after = Date.now();
+  const [work] = f.resources.pendingWork();
+  expect(work).toMatchObject({ kind: "computer", state: "open", wakes: false });
+  expect(work.startedAt).toBeGreaterThanOrEqual(before);
+  expect(work.startedAt).toBeLessThanOrEqual(after);
+  expect(f.resources.pendingWork()).toEqual([work]);
+
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  f.close.mockImplementationOnce(async () => { await waiting; });
+  const closing = f.resources.delete(f.sandboxSource, cwd);
+  await vi.waitFor(() => expect(f.close).toHaveBeenCalledOnce());
+  expect(f.resources.pendingWork()).toEqual([work]);
+  release();
+  expect((await closing).details.status).toBe("closed");
+  expect(f.resources.pendingWork()).toEqual([]);
+});
+
 test("guest windows are found, read and operated only through the sandbox's own driver", async () => {
   const f = await routing();
   expect(f.opened.details).toMatchObject({ status: "delivered", sandbox_ref: "sb-test" });

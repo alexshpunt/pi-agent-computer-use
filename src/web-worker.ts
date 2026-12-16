@@ -256,6 +256,7 @@ async function approvalBrowser(browser: "chrome" | "msedge", directory: string, 
     browser === "chrome" ? "chrome://inspect/#remote-debugging" : "edge://inspect/#remote-debugging"],
     { stdio: "ignore", windowsHide: false });
   ownedProcess = child;
+  child.once("exit", () => process.stdout.write(JSON.stringify({ event: "browser-closed" }) + "\n"));
   approvalDirectory = directory;
   approvalUrl = url;
   await new Promise<void>((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
@@ -364,6 +365,9 @@ async function browserPid(browser: string | undefined, owner: Browser, directory
 
 /** Adopt a context's pages and every tab it opens later. */
 function trackTabs(owned: BrowserContext) {
+  const closed = () => process.stdout.write(JSON.stringify({ event: "browser-closed" }) + "\n");
+  owned.once("close", closed);
+  owned.browser()?.once("disconnected", closed);
   for (const page of owned.pages()) adopt(page);
   owned.on("page", page => {
     // new_tab adopts its own page and reports it as active.
