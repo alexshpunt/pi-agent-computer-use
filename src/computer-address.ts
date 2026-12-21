@@ -1,5 +1,5 @@
-/** A machine's discovery resources: its windows and installed apps (Search) and its displays (Read). */
-export type MachinePart = "windows" | "apps" | "displays";
+/** A machine's discovery resources: window metadata, addressable discovery and apps (Search), displays (Read). */
+export type MachinePart = "windows" | "window-metadata" | "apps" | "displays";
 /** A namespaced computer resource; references are session-issued, never native PIDs. */
 export type ComputerAddress =
   | { kind: "session"; source: string }
@@ -19,7 +19,7 @@ export const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 const references = new Set(["app", "window", "observation", "sequence", "sandbox", "machine"]);
 /** Words a long address starts with; machine names and window names never take them. */
 export const ADDRESS_KINDS: ReadonlySet<string> = new Set([...references, "session", "display"]);
-const parts = new Set(["windows", "apps", "displays"]);
+const parts = new Set(["windows", "window-metadata", "apps", "displays"]);
 
 /** Resolve this namespace or reject malformed owned addresses before any native work. */
 export function parseComputerAddress(source: string): ComputerAddress | undefined {

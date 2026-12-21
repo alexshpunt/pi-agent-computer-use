@@ -49,6 +49,26 @@ test("a native diff matches by role and name, pairs a renamed control by its pla
   expect(diffUi(after, ui([after.elements[0]])).removed).toHaveLength(4);
 });
 
+test("an empty timeout is neither removal nor addition; complete empty trees still count", () => {
+  const loaded = ui([element({ role: "Edit", name: "Entry" })]);
+  const timeout = { ...ui([], false), truncated: true, truncation_reason: "timeout" };
+  for (const diff of [diffUi(loaded, timeout), diffUi(timeout, loaded), diffUi(timeout, timeout)]) {
+    expect(diff.counts).toEqual({ changed: 0, added: 0, removed: 0 });
+    expect(diff.note).toMatch(/unknown.*timed out/);
+  }
+  expect(diffUi(loaded, ui([])).counts.removed).toBe(1);
+});
+
+test.each(["Edit", "ComboBox"])("exact %s input requires a value, not just the field label", role => {
+  const conditions = validateWait({ action: "verify", conditions: [{ target: { role: role === "Edit" ? "textbox" : "combobox", name: "Entry", exact: true }, value: "Entry" }] }, false).conditions;
+  const check = (value: string | null, text_truncated = false) => evaluateNative(ui([element({ role, name: "Entry", value, text_truncated })]), conditions)[0].verdict;
+  expect(check(null)).toBe("unknown");
+  expect(check("Entry", true)).toBe("unknown");
+  expect(check("Entry!")).toBe("unsatisfied");
+  expect(check("Entry")).toBe("satisfied");
+  expect(evaluateNative(ui([], false), conditions)[0].verdict).toBe("unknown");
+});
+
 test("native text checks use the full text kept by the capture instead of the walk's 1024-character cut", () => {
   const tree = ui([element({ hint: "1:a", role: "Document", value: "x".repeat(1024), text_truncated: true })]);
   const conditions = validateWait({ action: "verify", conditions: [{ target: { role: "Document" }, contains: "TAIL" }] }, false).conditions;

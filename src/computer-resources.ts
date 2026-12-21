@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { basename, dirname, resolve } from "node:path";
 import type { ComputerSession, ComputerResult, ComputerMode, Action, Content } from "./session.ts";
+import { classifyWindowEffect, formatForeground } from "./window-effect.ts";
 import { parseWindowManagement, type WindowManagementCommand } from "./window-management.ts";
 import { validateWebAction, validateWebLaunch, type WebAction } from "./web-browser.ts";
 import { compareCaptures, diffDom, diffIsEmpty, diffUi, type Capture, type StateDiff } from "./successor.ts";
@@ -145,6 +146,9 @@ const LOCATOR_VERBS: Record<string, string> = { fill: "set_value", dblclick: "do
  * `frame` holds the window's pixels before the action, when the input observation had them.
  */
 interface FollowUp { successor: boolean; explicit: boolean; frame?: WindowFrame;
+  siblings?: Map<number, string>;
+  /** The foreground owner before a keyboard action, for telling a focus handoff from no change. */
+  foreground_before?: { pid: number; name: string; window?: number };
   /** Where the input landed, in the input observation's pixels; the pixel change list puts areas near it first. */
   focus?: InputPoint;
   /** A Playwright screenshot of the page before a page action, in CSS pixels, for its pixel change list. */
@@ -903,7 +907,7 @@ export class ComputerResources {
   private async readNative(address: ComputerAddress, cwd: string, views: readonly string[] | undefined, view: ReturnType<typeof parseComputerViews>, signal?: AbortSignal): Promise<ComputerResult | undefined> {
     if (address.kind === "machine") {
       if (views?.length) throw new ComputerRequestError("A machine address has no image views. Read a returned window or display address.");
-      if (address.part === "windows" || address.part === "apps") throw new ComputerRequestError(`Search ${address.source} with a name or regex:<pattern>.`);
+      if (address.part === "windows" || address.part === "window-metadata" || address.part === "apps") throw new ComputerRequestError(`Search ${address.source} with a name or regex:<pattern>.`);
       const session = await this.machineSession(cwd, address.ref, signal);
       return address.part === "displays" ? session.displays(signal) : undefined;
     }
@@ -996,15 +1000,21 @@ export class ComputerResources {
     return snapshot.target.window_ref ? session.presentObservation(snapshot.target.window_ref, snapshot.result, signal) : snapshot.result;
   }
 
+  /** Notification UI belongs to the local shell, never to a remote or sandbox machine. */
+  async tray(cwd: string, ref?: string, signal?: AbortSignal) {
+    return (await this.machineSession(cwd, LOCAL_MACHINE, signal)).tray(ref, signal);
+  }
+
   /** Search permitted discovery metadata or the current collected UI without another native walk; the receipt names its machine. */
   async search(address: ComputerAddress, cwd: string, query: string, limit?: number, signal?: AbortSignal): Promise<ComputerResult> {
-    const discovery = address.kind === "machine" && (address.part === "windows" || address.part === "apps");
+    const discovery = address.kind === "machine" && (address.part === "windows" || address.part === "window-metadata" || address.part === "apps");
     if (discovery) await this.machineSession(cwd, address.ref, signal);
     const result = await this.activity(address, this.place(address), "read", signal,
       () => this.searchAt(address, cwd, query, limit, signal), this.isDomObservation(address) ? "page" : "native", true,
       { eligible: discovery, connect: discovery });
     const windows = result.details.state?.windows;
-    if (Array.isArray(windows)) {
+    // A metadata scan deliberately omits every ref. It says nothing about which named windows closed.
+    if (Array.isArray(windows) && !result.details.state?.metadata_only) {
       const listed = new Set<string>();
       for (const row of windows as { window_ref?: unknown; title?: unknown; name?: unknown }[])
         if (typeof row.window_ref === "string") { listed.add(row.window_ref); this.titles.set(row.window_ref, String(row.title ?? row.name ?? "")); }
@@ -1027,9 +1037,10 @@ export class ComputerResources {
   private async searchAddress(address: ComputerAddress, cwd: string, query: string, limit?: number, signal?: AbortSignal): Promise<ComputerResult> {
     if (address.kind === "sandbox") return this.sandbox(address.ref).session.windows(signal, query);
     if (address.kind === "machine") {
-      if (address.part !== "windows" && address.part !== "apps")
-        throw new ComputerRequestError(`Search ${computerSource("machine", address.ref, "windows")} or ${computerSource("machine", address.ref, "apps")}; Read ${computerSource("machine", address.ref, "displays")} for displays.`);
+      if (address.part !== "windows" && address.part !== "window-metadata" && address.part !== "apps")
+        throw new ComputerRequestError(`Search ${computerSource("machine", address.ref, "windows")}, /window-metadata or /apps; Read ${computerSource("machine", address.ref, "displays")} for displays.`);
       const machine = await this.machineSession(cwd, address.ref, signal);
+      if (address.part === "window-metadata") return machine.windows(signal, query, true);
       if (address.part === "windows") return machine.windows(signal, query);
       const listed = await machine.apps(signal, query);
       const apps = listed.details.state?.apps;
@@ -1571,8 +1582,10 @@ export class ComputerResources {
       this.retire(address.ref);
       return this.locatorAction(window, await this.sessionFor(cwd, { window_ref: window }), commandObject(value), cwd, signal, { successor: true, explicit: false });
     }
-    const focus = inputFocus(commandObject(value), snapshot.result.details.ui, address.hint);
-    let follow = window ? await this.withFrame({ successor: true, explicit: false, ...(focus ? { focus } : {}), ...(viewport ? { viewport } : {}) }, window, address.ref, cwd) : undefined;
+    const command = commandObject(value);
+    const focus = inputFocus(command, snapshot.result.details.ui, address.hint);
+    let follow = window ? await this.withFrame({ successor: true, explicit: false, ...(focus ? { focus } : {}), ...(viewport ? { viewport } : {}) },
+      window, address.ref, cwd, snapshot.result.details.dom ? undefined : command.action, signal) : undefined;
     // A page action compares Playwright screenshots of the page, taken before and after it.
     if (follow && window && snapshot.result.details.dom) {
       const page = await this.pageShot(follow.session!, window, address.ref, signal);
@@ -1625,11 +1638,14 @@ export class ComputerResources {
   }
 
   /** Keep the input observation's own pixels as the baseline of the pixel comparison; they must be taken before the action. */
-  private async withFrame(follow: FollowUp, window: string, observation: string | undefined, cwd: string): Promise<FollowUp> {
+  private async withFrame(follow: FollowUp, window: string, observation: string | undefined, cwd: string, action: unknown, signal?: AbortSignal): Promise<FollowUp> {
     if (!follow.successor) return follow;
     const session = await this.sessionFor(cwd, { window_ref: window });
     const frame = session.windowFrame(window);
-    return { ...follow, session, ...(frame && frame.observation_id === observation ? { frame } : {}) };
+    const trackWindows = action === "hotkey" || action === "key";
+    const siblings = trackWindows ? await session.siblingWindows(window, signal) : undefined;
+    const foreground_before = trackWindows ? await session.foregroundOwner(signal) : undefined;
+    return { ...follow, session, siblings, foreground_before, ...(frame && frame.observation_id === observation ? { frame } : {}) };
   }
 
   /** After an action, attach the successor observation with a compact diff from the action's input observation. */
@@ -1668,6 +1684,27 @@ export class ComputerResources {
     const details = { ...result.details, ...(after?.observation_id ? { observation_id: after.observation_id, ...(after.dom ? { dom: after.dom } : {}) } : {}),
       successor: after?.observation_id ? { observation_id: after.observation_id, ...(diff ? { diff } : { reason: "The input observation had no comparable UI or DOM." }) }
         : { reason: status === "refused" ? "The action was refused; the input observation is unchanged but consumed." : closed ?? "No successor observation could be taken." } };
+    // The source can stay unchanged while a shortcut opens another window, closes this one, or moves focus. Sample
+    // around the action and classify the effect; a sample is not proof of cause.
+    if (follow.siblings && status !== "refused" && !signal?.aborted) {
+      const [now, foreground_after, alive] = await Promise.all([
+        session.siblingWindows(window, signal),
+        session.foregroundOwner(signal),
+        target ? session.processAlive(target.pid, signal) : Promise.resolve(undefined),
+      ]);
+      if (now) {
+        const absent = (a: Map<number, string>, b: Map<number, string>) => [...a].filter(([id]) => !b.has(id)).slice(0, 5).map(([, title]) => title);
+        const appeared = absent(now, follow.siblings), disappeared = absent(follow.siblings, now);
+        const fgBefore = formatForeground(follow.foreground_before), fgAfter = formatForeground(foreground_after);
+        const effect = classifyWindowEffect({
+          sampled: true, aborted: false, appeared, disappeared,
+          targetClosed: Boolean(closed), processAlive: alive,
+          foregroundBefore: follow.foreground_before, foregroundAfter: foreground_after,
+        });
+        details.window_changes = { effect, appeared, disappeared,
+          ...(fgBefore ? { foreground_before: fgBefore } : {}), ...(fgAfter ? { foreground_after: fgAfter } : {}) };
+      }
+    }
     return { ...result, content: [...result.content, ...crops], details };
   }
 
@@ -1688,11 +1725,14 @@ export class ComputerResources {
     let options: UiCaptureOptions = { granularity: "full", ...(frame ? frame.size : {}) };
     const first = frame ? await cut(frame.png) : undefined;
     const baseline: Capture = { ui: before.result.details.ui, frame: first ? await decodeFrame(first) : undefined };
+    // Only shorten automatic follow-ups after an empty timeout. Keep a fresh walk for recovery;
+    // explicit reads, locator resolution and verification retain their normal budgets.
+    const walkTimeoutMs = baseline.ui?.truncation_reason === "timeout" && baseline.ui.complete === false && baseline.ui.collected === 0 ? 500 : undefined;
     const context = scope ? focus ? { focus: viewportPoint(scope, focus) } : {} : diffContext(before.result.details.ui, baseline.frame, focus);
     let successor: ComputerResult, diff: StateDiff | undefined, previous: Capture | undefined, latest: Buffer | undefined;
     for (let attempt = 0; ; attempt++) {
       this.retireWindow(window);
-      successor = this.remember({ window_ref: window }, await (full && options.granularity !== "ui" ? session.observeFull(window, signal) : session.observeQuiet(window, signal, options)));
+      successor = this.remember({ window_ref: window }, await (full && options.granularity !== "ui" ? session.observeFull(window, signal, "full", walkTimeoutMs) : session.observeQuiet(window, signal, options, walkTimeoutMs)));
       const waited = Math.round(performance.now() - started);
       // A window whose pixels cannot be captured (minimized, or a failed screenshot) still gets its UI compared.
       if (successor.details.status !== "observed" && options.granularity === "full" && !signal?.aborted) {
@@ -1790,7 +1830,7 @@ export class ComputerResources {
     const before: Snapshot = { target: { window_ref: window }, result: observation };
     const box = element.bounds.window_image;
     if (follow) follow = await this.withFrame({ ...follow, ...(box ? { focus: { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) } } : {}) },
-      window, observation.details.observation_id, cwd);
+      window, observation.details.observation_id, cwd, action, signal);
     const finish = (result: ComputerResult) => follow
       ? this.followUp(window, before, result, follow, cwd, signal).catch(error => afterDispatchError(result, error)) : Promise.resolve(result);
     this.retire(observation.details.observation_id!);

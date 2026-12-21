@@ -3,7 +3,7 @@ import sharp from "sharp";
 import { computerSource } from "../src/computer-address.ts";
 import { ComputerResources, requireComputerAddress } from "../src/computer-resources.ts";
 import { clickPlan, dragPlan, pressPlan, scrollPlan, timelinePlan, typePlan } from "../src/computer-tools.ts";
-import { actionOutcome } from "../src/computer-renderers.ts";
+import { actionOutcome, readOutcome } from "../src/computer-renderers.ts";
 import { computerAction, computerEffect, presentComputerResult } from "../src/provider.ts";
 import { ComputerSession, type ComputerMode, type Content, type Driver, type DriverResult } from "../src/session.ts";
 import { DesktopActivity, type ActivityConnection, type DesktopActivityMessage } from "../src/desktop-activity.ts";
@@ -60,6 +60,30 @@ async function fixture(platform?: Driver["platform"], initialLifetime = "native-
     setOutcome(value: typeof outcome) { outcome = value; }, afterInput(value: () => void) { afterInput = value; },
     setBounds(value: typeof liveBounds) { liveBounds = value; } };
 }
+
+test("metadata search samples only discovery fields, never writes a marker, and preserves named windows", async () => {
+  const f = await fixture("windows");
+  await f.resources.name(f.window, cwd, "editor");
+  const bounds = { x: -10, y: 2, width: 600, height: 400 };
+  const row = { pid: 42, window_id: 91, title: "Editor", app_name: "Example", minimized: false, bounds };
+  const native = vi.mocked(f.driver.call).mockClear().mockResolvedValue({ content: [], structuredContent: { windows: [
+    { ...row, window_ref: "forged", target: {}, owned: true, elements: ["private"], bounds: { ...bounds, extra: "private" } },
+    { pid: 43, window_id: 92, title: "Other" },
+  ] } });
+  vi.mocked(f.driver.identity).mockClear();
+  const path = f.resources.address("computer:machine/local/window-metadata");
+  const sample = await f.resources.search(path, cwd, "regex:^Example$");
+  expect(sample.details.state).toEqual({ metadata_only: true, windows: [{ ...row, window_access: { observe: "metadata", input: "none" } }] });
+  expect(sample.details.observation_id).toBeUndefined();
+  expect(presentComputerResult(sample)).toContain("control was not tested");
+  expect(presentComputerResult(sample)).toContain('"app_name":"Example"');
+  expect(readOutcome(sample, false).rows?.[0]).toContain("metadata only");
+  expect((await f.session.observe("forged")).details.status).toBe("refused");
+  await f.resources.search(path, cwd, "");
+  expect(f.resources.address("computer:editor")).toMatchObject(f.window);
+  expect(native.mock.calls.map(([name]) => name)).toEqual(["list_windows", "list_windows"]);
+  expect(f.driver.identity).not.toHaveBeenCalled();
+});
 
 test("desktop discovery starts activity and live Read or Open supplies the window anchor", async () => {
   const f = await fixture("windows");

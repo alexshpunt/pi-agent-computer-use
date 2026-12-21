@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { localRunner } from "./runner.ts";
+import { systemExe, windowsFolder } from "./windows-system.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -83,7 +83,7 @@ export function windowsDrivePath(file: string): string | undefined {
 }
 
 /**
- * SHA-256 of each file, in order. From WSL, files on a Windows drive are hashed by Windows in one bounded call:
+ * SHA-256 of each file, in order. From WSL, files on a Windows drive are hashed by Windows with a shared deadline:
  * reading tens of megabytes through the drive mount takes about 25 s per driver executable and can fail with ENOMEM.
  * Other files, and a Windows hash that fails, are streamed here.
  */
@@ -104,14 +104,16 @@ export async function sha256Files(files: readonly string[], signal?: AbortSignal
 
 const WINDOWS_HASH_TIMEOUT_MS = 60_000;
 async function windowsSha256(files: readonly string[], signal?: AbortSignal, interop?: string): Promise<string[]> {
-  const quoted = files.map(file => `'${file.replace(/'/g, "''")}'`).join(",");
-  const { stdout } = await promisify(execFile)("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe", [
-    "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-    `foreach ($f in @(${quoted})) { (Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLowerInvariant() }`,
-  ], { timeout: WINDOWS_HASH_TIMEOUT_MS, maxBuffer: 65_536, signal, env: { ...process.env, ...(interop ? { WSL_INTEROP: interop } : {}) } });
-  const hashes = stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  if (hashes.length !== files.length || !hashes.every(hash => /^[0-9a-f]{64}$/.test(hash)))
-    throw new Error("native_runtime_windows_hash_failed");
+  const runner = localRunner(interop);
+  const deadline = AbortSignal.timeout(WINDOWS_HASH_TIMEOUT_MS);
+  const bounded = signal ? AbortSignal.any([deadline, signal]) : deadline;
+  const hashes: string[] = [];
+  for (const file of files) {
+    const output = await runner.run(systemExe(runner, "certutil.exe"), ["-hashfile", file, "SHA256"], { signal: bounded });
+    const candidates = output.split(/\r?\n/).map(line => line.replace(/\s/g, "")).filter(line => /^[0-9a-f]{64}$/i.test(line));
+    if (candidates.length !== 1) throw new Error("native_runtime_windows_hash_failed");
+    hashes.push(candidates[0].toLowerCase());
+  }
   return hashes;
 }
 
@@ -194,14 +196,9 @@ export async function cacheWindowsRuntime(runtime: BundledRuntime, base: string,
 
 /** The Windows user's Local Application Data folder as a WSL path, through a bounded system query; never guessed. */
 export async function windowsLocalAppData(interop?: string): Promise<string> {
-  const run = promisify(execFile);
-  const { stdout } = await run("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe", [
-    "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-    "[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)",
-  ], { timeout: 10_000, maxBuffer: 16_384, env: { ...process.env, ...(interop ? { WSL_INTEROP: interop } : {}) } });
-  const local = stdout.trim();
-  if (!/^[A-Za-z]:\\/.test(local) || /[\r\n]/.test(local)) throw new Error("native_runtime_windows_cache_unavailable");
-  const mapped = (await run("wslpath", ["-u", local], { timeout: 5_000, maxBuffer: 16_384 })).stdout.trim();
+  const runner = localRunner(interop);
+  const local = await windowsFolder(runner, "LOCALAPPDATA");
+  const mapped = (await runner.run("wslpath", ["-u", local], { timeoutMs: 5_000 })).trim();
   if (!path.isAbsolute(mapped)) throw new Error("native_runtime_windows_cache_unavailable");
   return mapped;
 }

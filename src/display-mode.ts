@@ -1,4 +1,5 @@
 import { powershellOf, type CommandRunner } from "./runner.ts";
+import { runDesktop, supportsDesktopHelper } from "./windows-desktop-helper.ts";
 
 /** A display resolution in physical pixels. */
 export interface DisplayMode { width: number; height: number }
@@ -74,9 +75,11 @@ if ($status -ne 0) { throw "Windows refused the mode change (code $status)." }
 @{ device = $device; previous = @{ width = $current.dmPelsWidth; height = $current.dmPelsHeight }; current = @{ width = $best.dmPelsWidth; height = $best.dmPelsHeight } } | ConvertTo-Json -Compress
 `;
 
-/** Display modes changed through Windows PowerShell started by the runner. */
+/** Display modes are changed on the controlled desktop, not on the Pi client. */
 export function displayModes(runner: CommandRunner): DisplayModes {
+  const native = supportsDesktopHelper(runner);
   const change = async (request: Record<string, unknown>, signal?: AbortSignal): Promise<DisplayModeChange> => {
+    if (native) return runDesktop(runner, "display-mode", request, { signal, timeoutMs: 30_000 });
     const output = await runner.run(powershellOf(runner), ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
       Buffer.from(`$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'\ntry {\n${SCRIPT}\n} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }`, "utf16le").toString("base64")],
       { input: JSON.stringify(request), signal, timeoutMs: 30_000 });
@@ -86,7 +89,7 @@ export function displayModes(runner: CommandRunner): DisplayModes {
     set: (monitor, mode, signal) => change({ monitor, ...mode }, signal),
     restore: async (device, mode, signal) => { await change({ device, ...mode }, signal); },
     // SM_REMOTESESSION answers for the session as it is now; SESSIONNAME stays what it was when the shell started.
-    remoteSession: async signal => (await runner.run(powershellOf(runner), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+    remoteSession: async signal => native ? runDesktop(runner, "remote-session", {}, { signal, timeoutMs: 20_000 }) : (await runner.run(powershellOf(runner), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
       `Add-Type -Name M -Namespace PiDisplayRemote -MemberDefinition '[DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);'; [PiDisplayRemote.M]::GetSystemMetrics(0x1000)`],
       { signal, timeoutMs: 20_000 })).trim() !== "0",
   };

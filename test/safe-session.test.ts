@@ -59,6 +59,22 @@ test("Safe with no owned windows exposes no outside-session metadata or native U
   expect(f.driver.identity).not.toHaveBeenCalled();
 });
 
+test("metadata-only Safe discovery checks owned markers without creating them or exposing siblings", async () => {
+  const f = fixture();
+  f.mode("safe");
+  const sample = async () => (await f.session.windows(undefined, "", true)).details.state!.windows;
+  expect(await sample()).toEqual([]);
+  expect(f.driver.call).not.toHaveBeenCalled();
+  const opened = await f.session.open("Notepad");
+  vi.mocked(f.driver.identity).mockClear();
+  const rows = await sample();
+  expect(rows).toMatchObject([{ title: "Owned", owned: true, window_access: { observe: "metadata", input: "none" } }]);
+  expect(JSON.stringify(rows)).not.toContain("window_ref");
+  expect(f.driver.identity).toHaveBeenCalledExactlyOnceWith(opened.details.target, false, undefined);
+  f.recycle(opened.details.target!);
+  expect(await sample()).toEqual([]);
+});
+
 test("Safe opening owns only the new window, not its existing same-PID sibling", async () => {
   const f = fixture();
   const outside = await canary(f.session);
@@ -92,6 +108,17 @@ test("Safe cannot adopt a recycled HWND even when its process ID is unchanged", 
   expect((await f.session.observe(opened.details.window_ref!)).details.status).toBe("refused");
   expect(f.driver.call).not.toHaveBeenCalled();
   expect((await f.session.windows()).details.state!.windows).toEqual([]);
+});
+
+test("Safe omits metadata and diagnostics for a window whose owned marker disappeared", async () => {
+  const f = fixture();
+  const opened = await f.session.open("Notepad");
+  f.mode("safe");
+  vi.mocked(f.driver.identity).mockClear().mockResolvedValueOnce({ reason: "marker_missing" });
+  const listed = await f.session.windows();
+  expect(listed.details.state!.windows).toEqual([]);
+  expect(f.driver.identity).toHaveBeenCalledExactlyOnceWith(opened.details.target, false, undefined);
+  expect((await f.session.observe(opened.details.window_ref!)).details.status).toBe("refused");
 });
 
 test("ambiguous launch candidates are not silently adopted as Safe-owned windows", async () => {

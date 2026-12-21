@@ -154,7 +154,9 @@ Herdr Settings > Pi extensions > Computer Use edits the same files as `/computer
 
 ## Platforms
 
-Computer use works on Windows 11 x64, with Pi running on Windows itself or in WSL, on the same machine or on another one over SSH. Linux and macOS aren't supported: window control there isn't verified, so no runtime ships for them and computer use refuses with a clear message. Some features need more: Windows Sandbox needs a Windows edition that has it, and isolated sessions need Windows 11 24H2 or newer.
+Computer use works on Windows 11 x64, with Pi running on Windows itself or in WSL, on the same machine or on another one over SSH. Linux and macOS aren't supported as desktop targets: window control there isn't verified, so no runtime ships for them. Some features need more: Windows Sandbox needs a Windows edition that has it, and isolated sessions need Windows 11 24H2 or newer.
+
+For the local Windows desktop, ordinary app control, window identity, display modes, OCR, clipboard images, and audio capture do not require PowerShell. The extension compiles a small Windows API helper on first use with Windows' built-in .NET Framework compiler (`csc.exe`); no Python or .NET SDK install is required. PowerShell is still used by parts of browser support and `/computer-setup`, SSH connection setup, Windows Sandbox, and isolated sessions.
 
 The extension uses our [Cua Driver fork](https://github.com/alexshpunt/cua), whose driver also targets Linux and macOS. Support for those desktops may be possible, but it needs integration and validation, including for features currently specific to Windows. Contributions and testing on other platforms are very welcome. Please [open an issue](https://github.com/alexshpunt/pi-agent-computer-use/issues), share your findings, or send a pull request.
 

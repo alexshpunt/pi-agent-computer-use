@@ -166,9 +166,9 @@ const withoutProgress = (text: string) => text.replace(/#< CLIXML\r?\n?/g, "").r
 
 export function execute(file: string, args: string[], env: NodeJS.ProcessEnv, options: { input?: string | Buffer; signal?: AbortSignal; timeoutMs?: number }): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = execFile(file, args, { env, signal: options.signal, timeout: options.timeoutMs ?? 60_000, maxBuffer: 256 * 1024 * 1024, encoding: "buffer" },
+    const child = execFile(file, args, { env, windowsHide: true, signal: options.signal, timeout: options.timeoutMs ?? 60_000, maxBuffer: 256 * 1024 * 1024, encoding: "buffer" },
       (error, stdout, stderr) => {
-        if (error) reject(new Error(`${file === "ssh" ? "Remote command" : file} failed: ${(withoutProgress(stderr.toString()) || error.message).trim().slice(0, 500)}`));
+        if (error) reject(new Error(`${file === "ssh" ? "Remote command" : file} failed: ${(withoutProgress(stderr.toString()) || (/[\\/]csc\.exe$/i.test(file) && stdout.toString().trim()) || error.message).trim().slice(0, 500)}`));
         else resolve(stdout.toString());
       });
     child.stdin?.end(options.input);

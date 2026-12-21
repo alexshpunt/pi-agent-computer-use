@@ -12,6 +12,8 @@ For a series of actions, use `computer_session` to begin on the host machine bef
 ## Find and read
 
 - Use a window the task already has. Open a new one only when the task needs it, and never repeat a launch whose outcome is unknown.
+- For titles and geometry alone, search `computer:machine/local/window-metadata`. It creates no markers or refs and does not test control. For a window ref use `/windows`. Check `window_access`: metadata is not an input target, and conditional input still requires checks. Use `views: ["ui"]` for a verified window's UI without pixels; never capture the display to bypass a window refusal.
+- On local Windows 11 in YOLO use `computer_tray` list for notification icons. Invoke the hidden-icons button if needed and list again for overflow. Invoke only an unambiguous fresh tray ref. Search for the resulting window and verify it before any keys; no blind replay or global input.
 - Other agents may work on the same desktop. Windows you open are yours. Claim any other window with `computer_window` action `claim` before you act in it, and `release` it when you are done. A `window_claimed` refusal names the agent that holds the window: leave that window alone.
 - Read the whole window before acting: the app, its dialogs, controls and layout, and where the task stops.
 - Duplicate labels are separate elements: tell them apart by parent, role, enabled state and bounds.

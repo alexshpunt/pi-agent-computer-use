@@ -253,7 +253,9 @@ test("Safe mode only attaches to its own agent profile after approval", async ()
   expect(f.launch).toHaveBeenCalledWith({ browser: "chrome", profile: "agent", approval: true }, undefined);
   const ref = opened.details.window_ref!;
   expect((await f.session.observeDom(ref)).details.status).toBe("refused");
+  expect((await f.session.windows()).details.state!.windows).toMatchObject([{ window_access: { observe: "window", input: "none" } }]);
   expect((await f.session.attachBrowser(ref)).details.status).toBe("delivered");
+  expect((await f.session.windows()).details.state!.windows).toMatchObject([{ window_access: { observe: "window", input: "conditional" } }]);
   expect(f.browser.request).toHaveBeenCalledWith("approve", {}, undefined, expect.any(Number));
   expect((await f.session.observeDom(ref)).details.status).toBe("observed");
   await f.session.close();
