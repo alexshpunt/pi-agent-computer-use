@@ -172,6 +172,8 @@ interface Owner { session: ComputerSession; machine: string; sandbox?: string }
 /** The machine and sandbox a receipt names. */
 type Place = { machine: string; sandbox?: string };
 interface Snapshot { target: ObservationTarget; result: ComputerResult }
+/** Full resolution does not imply a UI walk. Keep an image-only baseline image-only through input and settling. */
+const inputGranularity = (snapshot?: Snapshot) => snapshot?.result.details.granularity === "image" ? "image" : "full";
 /** A running sandbox with its own guest session. */
 export interface OpenedSandbox {
   ref: string;
@@ -1361,7 +1363,8 @@ export class ComputerResources {
     let view = session.inputView(window);
     // The registry decides whether an observation still grounds input: a detail Read, a sequence or the registry's
     // size limit can spend it while the session still names it as the window's current one.
-    if (view.native && !this.snapshots.has(view.native.id)) view = { ...view, native: undefined };
+    const current = view.native && this.snapshots.get(view.native.id);
+    if (view.native && !current) view = { ...view, native: undefined };
     // Actions that only exist on locators take a ref of the latest Read as the locator that names its element.
     if (refKind(target) === "hint" && (LOCATOR_ONLY.includes(action) || command.option !== undefined)) target = suggestLocator(this.hinted(view, target as string));
     if (command.option !== undefined) {
@@ -1388,7 +1391,7 @@ export class ComputerResources {
         // full-resolution capture; other points go to a capture the size of the agent's latest image.
         const seen = view.seen ? Math.max(64, view.seen.width, view.seen.height) : undefined;
         this.retireWindow(window, "native");
-        const captured = this.remember({ window_ref: window }, await (viewport ? session.observeFull(window, signal)
+        const captured = this.remember({ window_ref: window }, await (viewport ? session.observeFull(window, signal, inputGranularity(current))
           : session.observeQuiet(window, signal, { granularity: "image", ...(seen && seen <= FULL_RESOLUTION ? { maxLongEdge: seen, scale: 1 } : {}) })));
         if (captured.details.status !== "observed") return captured;
         view = session.inputView(window);
@@ -1685,16 +1688,17 @@ export class ComputerResources {
     // A viewport compares only its own pixels, cut from full-resolution captures of the window.
     const scope = full ? viewport : undefined;
     const cut = async (png: Buffer) => scope ? viewportImage(png, scope).catch(() => undefined) : png;
-    let options: UiCaptureOptions = { granularity: "full", ...(frame ? frame.size : {}) };
+    let options: UiCaptureOptions = { granularity: inputGranularity(before), ...frame?.size };
     const first = frame ? await cut(frame.png) : undefined;
     const baseline: Capture = { ui: before.result.details.ui, frame: first ? await decodeFrame(first) : undefined };
     const context = scope ? focus ? { focus: viewportPoint(scope, focus) } : {} : diffContext(before.result.details.ui, baseline.frame, focus);
     let successor: ComputerResult, diff: StateDiff | undefined, previous: Capture | undefined, latest: Buffer | undefined;
     for (let attempt = 0; ; attempt++) {
       this.retireWindow(window);
-      successor = this.remember({ window_ref: window }, await (full && options.granularity !== "ui" ? session.observeFull(window, signal) : session.observeQuiet(window, signal, options)));
+      successor = this.remember({ window_ref: window }, await (full && options.granularity !== "ui"
+        ? session.observeFull(window, signal, options.granularity) : session.observeQuiet(window, signal, options)));
       const waited = Math.round(performance.now() - started);
-      // A window whose pixels cannot be captured (minimized, or a failed screenshot) still gets its UI compared.
+      // If the input had UI, a failed screenshot can still leave a UI comparison.
       if (successor.details.status !== "observed" && options.granularity === "full" && !signal?.aborted) {
         options = { granularity: "ui" }; baseline.frame = undefined; attempt--; continue;
       }

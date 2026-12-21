@@ -56,7 +56,7 @@ async function fixture() {
   const walks = () => vi.mocked(driver.call).mock.calls.filter(([name]) => name === "get_window_state").length;
   // The app paints by itself, as an animation or another person would.
   const paint = (x: number, y: number) => { dots.push({ x, y }); };
-  return { resources, window, read, walks, paint };
+  return { resources, window, read, walks, paint, driver };
 }
 const images = (result: ComputerResult) => result.content.filter((block): block is Extract<Content, { type: "image" }> => block.type === "image");
 
@@ -83,6 +83,41 @@ test("pixel input on a canvas reports only its pixel change, and empty space rep
   const empty = await f.resources.perform(next, cwd, JSON.stringify({ action: "click", x: 300, y: 60 }));
   expect(presentComputerResult(empty)).toMatch(/Nothing changed in the UI or the window's pixels within \d+ ms after the action\./);
   expect(images(empty)).toHaveLength(0);
+});
+
+test("an image-only action compares fresh pixels without collecting a UI tree or reviving old refs", async () => {
+  const f = await fixture();
+  const old = await f.read(["full"]);
+  const { observation } = await f.read(["image"]);
+  const calls = vi.mocked(f.driver.call).mock.calls;
+  const start = calls.length;
+  const stroke = await f.resources.perform(observation, cwd, JSON.stringify({ action: "click", x: 300, y: 200 }));
+  const next = address(computerSource("observation", stroke.details.successor!.observation_id!));
+  expect(stroke.details.successor?.diff).toMatchObject({ kind: "pixels", pixels: { box: { x: 297, y: 197, width: 6, height: 6 } } });
+  expect(f.resources.grantsAuthority(observation)).toBe(false);
+  expect(f.resources.grantsAuthority(next)).toBe(true);
+  const captures = calls.slice(start).filter(([name]) => name === "get_window_state");
+  expect(captures.length).toBeGreaterThan(0);
+  for (const [, args] of captures) expect(args.include_accessibility_tree).toBe(false);
+  // This driver returns elements even when the caller didn't request them.
+  const stored = await f.resources.read(next, cwd, []);
+  expect(stored?.details.captured).toEqual({ image: true, ui: false });
+  expect(stored?.details.ui).toBeUndefined();
+  expect(f.resources.grantsAuthority(old.observation)).toBe(false);
+});
+
+test("a missing image-only successor does not trigger a UI walk or replay the input", async () => {
+  const f = await fixture();
+  const { observation } = await f.read(["image"]);
+  const call = vi.mocked(f.driver.call), original = call.getMockImplementation()!;
+  call.mockClear().mockImplementation(async (name, args, signal) => name === "get_window_state"
+    ? { content: [], structuredContent: { screenshot_error: "No pixels" } } : original(name, args, signal));
+  const result = await f.resources.perform(observation, cwd, JSON.stringify({ action: "click", x: 300, y: 200 }));
+  expect(result.details.status).toBe("delivered");
+  expect(result.details.successor?.observation_id).toBeUndefined();
+  expect(f.resources.grantsAuthority(observation)).toBe(false);
+  expect(f.walks()).toBe(1);
+  expect(call.mock.calls.filter(([name]) => name === "click")).toHaveLength(1);
 });
 
 test("an action on a UI-only observation says that pixels were not compared, and its successor has them", async () => {

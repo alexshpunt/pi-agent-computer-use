@@ -82,7 +82,7 @@ async function fixture() {
   const window = computerSource("window", ref);
   // The agent's view of the window: an overview half the window's size.
   const overview = async () => (await resources.read(requireComputerAddress(window), cwd, ["full", 'capture:{"maxLongEdge":500}']))!;
-  return { resources, session, ref, window, dots, overview, pano: requireComputerAddress(`${window}/pano`) };
+  return { resources, session, driver, ref, window, dots, overview, pano: requireComputerAddress(`${window}/pano`) };
 }
 const images = (result: ComputerResult) => result.content.filter((block): block is Extract<Content, { type: "image" }> => block.type === "image");
 const pixel = async (image: Extract<Content, { type: "image" }>, x: number, y: number) => {
@@ -132,6 +132,7 @@ describe("viewports of a window", () => {
     const clicked = await f.resources.input(f.pano, cwd, { label: "click", point: { x: 10, y: 20 }, native: { action: "click" }, web: "" });
     expect(f.dots).toEqual([{ x: 110, y: 120 }]);
     expect(clicked.details.viewport).toMatchObject({ source: `${f.window}/pano`, window_ref: f.ref });
+    expect(clicked.details.successor?.diff?.kind).toBe("ui"); // The overview requested both UI and pixels.
     expect(clicked.details.successor?.diff?.pixels).toMatchObject({ space: "viewport", width: 200, height: 120, box: { x: 7, y: 17, width: 6, height: 6 } });
     const text = presentComputerResult(clicked);
     expect(text).toContain(`Viewport: ${f.window}/pano`);
@@ -139,6 +140,25 @@ describe("viewports of a window", () => {
     // A point of the window's latest image keeps its meaning after input in a viewport.
     await f.resources.input(requireComputerAddress(f.window), cwd, { label: "click", point: { x: 250, y: 160 }, native: { action: "click" }, web: "" });
     expect(f.dots.at(-1)).toEqual({ x: 500, y: 320 });
+  });
+
+  test("an image-only loop keeps viewport input and its full-resolution successors free of UI walks", async () => {
+    const f = await fixture();
+    const window = requireComputerAddress(f.window);
+    await f.resources.read(window, cwd, ["image", 'capture:{"maxLongEdge":500}']);
+    await f.resources.view(f.pano, cwd, { x: 50, y: 50, width: 100, height: 60 });
+    const calls = vi.mocked(f.driver.call).mock.calls;
+    const start = calls.length;
+    for (const x of [10, 40]) {
+      const click = await f.resources.input(f.pano, cwd, { label: "click", point: { x, y: 20 }, native: { action: "click" }, web: "" });
+      expect(click.details.successor?.diff).toMatchObject({ kind: "pixels", pixels: { space: "viewport", box: { x: x - 3, y: 17, width: 6, height: 6 } } });
+    }
+    expect(f.dots).toEqual([{ x: 110, y: 120 }, { x: 140, y: 120 }]);
+    const captures = calls.slice(start).filter(([name]) => name === "get_window_state");
+    expect(captures.length).toBeGreaterThanOrEqual(3); // one preflight and at least one successor per click
+    for (const [, args] of captures) expect(args.include_accessibility_tree).toBe(false);
+    expect(f.session.inputView(f.ref).native?.ui).toBeUndefined();
+    expect((await f.overview()).details.ui?.elements[0].name).toBe("Paint");
   });
 
   test("a capture the agent is not shown keeps the agent's latest image as the space of its points", async () => {

@@ -43,6 +43,8 @@ text("Viewport contract passed: " + made.viewport);
     expect(getToolExecution(result, "view").isError, getToolResultText(result, "view")).toBe(false);
     expect(getToolResultText(result, "view")).toMatch(/Viewport contract passed: computer:local\/w1[a-z]{2}\/pano/);
     const calls = (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    // The initial image Read, viewport, click preflight and settling captures all skip accessibility.
+    for (const call of calls.filter(c => c.name === "get_window_state")) expect(call.arguments.include_accessibility_tree).toBe(false);
     // The click went to the viewport's point in the window's full-resolution pixels; the refused one sent nothing.
     expect(calls.filter(c => c.name === "click").map(c => [c.arguments.x, c.arguments.y])).toEqual([[110, 70]]);
   } finally { await rm(cwd, { recursive: true, force: true }); }

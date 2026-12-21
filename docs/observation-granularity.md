@@ -16,7 +16,9 @@ Each successful fresh read replaces that window's previous observation. An actio
 
 ## Choose the smallest useful read
 
-Start with full when learning a layout or identifying controls. Use image-only for a bounded visual loop whose regions and pixel targets are already understood:
+Start with full when learning a layout or identifying controls. Use image-only for a bounded visual loop whose regions and pixel targets are already understood.
+
+Native input on an image-only observation keeps its automatic follow-up captures image-only, including the full-resolution captures for a viewport. The change list compares pixels, not UI elements. To get fresh control refs again, read the window with `ui` or `full`.
 
 Do not carry a full read's hints into an image-only read. Determine selection or completion from current pixels if the loop has no current UI resource. Stop on layout changes, uncertain state or an expired decision.
 
