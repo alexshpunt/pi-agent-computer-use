@@ -99,7 +99,8 @@ export function pageLabel(action: WebAction, pageImage: boolean, shown: PageMark
     case "click": return clickLabel(clickName(action.button, action.click_count), name);
     case "hover": return markLabel(`Hover${quoted(name)}`);
     case "fill": case "type": return typeLabel(action.text, password, typedShown && !!shown);
-    case "press": return keyLabel(password ? undefined : detail);
+    // Without knowing where the focus is, the key may go into a password field.
+    case "press": return keyLabel(!shown || password ? undefined : detail);
     case "check": return selectLabel(name);
     case "uncheck": return markLabel(`Clear${quoted(name)}`);
     case "select": return selectLabel(password ? undefined : action.values?.join(", "));

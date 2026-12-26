@@ -35,6 +35,10 @@ export function framePoint({ x, y }: { x: number; y: number }, image: ImageSize,
 
 /** The page's scale and visual viewport: `dpr` holds the display scale and the browser zoom. */
 export interface PageScale { dpr: number; zoom: number; left: number; top: number }
+/** Whether a box is wholly visible. An action scrolls any other element first, so its position is not certain before. */
+export function inView({ x, y, width, height }: CssBox, view: { width: number; height: number }): boolean {
+  return x >= -1 && y >= -1 && x + width <= view.width + 1 && y + height <= view.height + 1;
+}
 /** Where an action shows in the page area, in physical pixels from its top-left. */
 export interface PageMark { rect?: { x: number; y: number; width: number; height: number }; point?: { x: number; y: number }; name?: string; password?: boolean }
 

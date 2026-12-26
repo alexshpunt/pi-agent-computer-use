@@ -1767,7 +1767,7 @@ export class ComputerResources {
    * until the timeout. Several matches refuse at once with each match's locator, like Playwright's strict mode.
    */
   private async resolveNative(window: string, session: ComputerSession, selector: ParsedSelector, options: { timeout_ms: number; enabled: boolean; stable: boolean; visible?: boolean; describe: string; pixels?: boolean }, signal?: AbortSignal):
-      Promise<{ element: UiElement; observation: ComputerResult } | { refused: string; observation?: ComputerResult; reason?: string; element?: UiElement }> {
+    Promise<{ element: UiElement; observation: ComputerResult } | { refused: string; observation?: ComputerResult; reason?: string; element?: UiElement }> {
     const deadline = performance.now() + options.timeout_ms;
     let previous: UiElement | undefined, reason = "";
     for (let attempt = 0; ; attempt++) {

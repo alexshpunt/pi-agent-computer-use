@@ -9,6 +9,7 @@ import { RemotePreparationUncertain } from "./remote-provision-error.ts";
 import { locatorSelector } from "./native-locator.ts";
 import { prepareWindowsTsx } from "./windows-tsx.ts";
 import { localRunner } from "./runner.ts";
+import type { PageMark } from "./web-geometry.ts";
 
 const run = promisify(execFile);
 
@@ -173,6 +174,12 @@ export interface WebTab {
 }
 /** A JavaScript dialog held open in the active tab until the agent accepts or dismisses it. */
 export interface WebDialog { type: string; message: string; default_value?: string }
+/** One page action sent to the worker. */
+export type PageAct = WebAction & {
+  frameId?: string;
+  /** Also report where the action shows, for its mark on the desktop. */
+  locate?: boolean;
+};
 /** Page state returned with every snapshot or action. `events` lists tab and dialog events since the previous snapshot. */
 export interface WebPage {
   url: string; title: string; snapshot: string; tabs: WebTab[]; active?: string; dialog?: WebDialog; events: string[]; downloads?: WebDownload[];
@@ -182,7 +189,7 @@ export interface WebPage {
   history?: { entries: WebLogEntry[]; first_seq: number; dropped: number };
   evaluation?: WebEvaluation;
   /** Where the last action shows in the page area; the session draws it and never passes it on. */
-  mark?: import("./web-geometry.ts").PageMark;
+  mark?: PageMark;
 }
 export interface WebOpened {
   pid: number; version: string; url: string; title: string;
@@ -485,8 +492,8 @@ export class WebBrowser {
    * and download paths come back as WSL paths, so the agent uses one path domain throughout.
    */
   async page(op: "snapshot", args: WebSnapshotOptions, signal?: AbortSignal): Promise<WebPage>;
-  async page(op: "act", args: WebAction & { frameId?: string }, signal?: AbortSignal): Promise<WebPage>;
-  async page(op: "snapshot" | "act", args: WebSnapshotOptions | (WebAction & { frameId?: string }), signal?: AbortSignal): Promise<WebPage> {
+  async page(op: "act", args: PageAct, signal?: AbortSignal): Promise<WebPage>;
+  async page(op: "snapshot" | "act", args: WebSnapshotOptions | PageAct, signal?: AbortSignal): Promise<WebPage> {
     // Paths are converted in the WSL beside the browser: this one, or the remote machine's.
     const wsl = process.platform === "linux" || this.runner !== undefined;
     const convert = async (from: string, flag: "-w" | "-u") => this.runner ? (await this.runner.run("wslpath", [flag, from], { timeoutMs: 10_000 })).trim()

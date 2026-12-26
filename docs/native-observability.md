@@ -42,7 +42,7 @@ A solid box means that the agent acts. A dashed box means that it looks. A refus
 
 A mark stays while its call runs and for at least 1.2 s. A new mark shows at once; up to three earlier actions stay as faded boxes until their time ends. The cursor disappears 3 s after the last action and does not come back for a read.
 
-A mark follows its window. It disappears when the window closes, or moves so that the driver cannot confirm the element's position. For a minimized window only a label at the bottom of the screen shows. If another window covers the target, the marks show faded on top and the label names that window. For a browser page the position comes from the page; if it is not certain, for example with an emulated viewport, only the frame and the label show.
+A mark follows its window. It disappears when the window closes, or moves so that the driver cannot confirm the element's position. For a minimized window only a label at the bottom of the screen shows. If another window covers the target, the marks show faded on top and the label names that window. For a browser page the position comes from the page; if it is not certain, for example with an emulated viewport or an element that the action first scrolls into view, only the frame and the label show. A browser action waits at most 250 ms for that position.
 
 The text of a password is never sent: the label says `Types a password`, and a key in a password field shows `Press a key`. **Settings > typed text** off replaces typed text with `Types text`. Element names and steps stay in driver memory and are not written to its snapshot files.
 

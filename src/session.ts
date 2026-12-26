@@ -33,10 +33,9 @@ import { computerSource } from "./computer-address.ts";
 import { WebError, type WebAction, type WebBrowser, type WebLauncher, type WebLaunchOptions, type WebOpened, type WebPage, type WebSnapshotOptions, type WebTarget } from "./web-browser.ts";
 import { ATTACH_APPROVAL_MS } from "./browser-command-line.ts";
 import { derivedPng, pageFramePng } from "./web-capture.ts";
-import type { Derive, PageFrame } from "./web-geometry.ts";
+import type { Derive, PageFrame, PageMark } from "./web-geometry.ts";
 import type { DesktopAction, DesktopActivity, DesktopActivityStatus, DesktopWindowCaption } from "./desktop-activity.ts";
 import { elementName, failedLabel, inputLabel, pageLabel, verdictLabel, waitsLabel, targetName, type DesktopMark, type MarkElement, type MarkResult } from "./desktop-marks.ts";
-import type { PageMark } from "./web-geometry.ts";
 import { hasPreviewCoverage, markPreview } from "./desktop-activity-preview.ts";
 
 /** Native Windows address. Models use session window references instead. */
@@ -1849,7 +1848,8 @@ export class ComputerSession {
     const evidence = (outcome: ActionAttempt["outcome"]) => ({ action_attempts: [browserAttempt(action, frameId, outcome)] });
     let workerReplied = false;
     try {
-      const reply = await entry.web!.page("act", frameId ? { ...action, frameId } : action, signal);
+      const locate = this.driver.desktopActivity?.marks === true;
+      const reply = await entry.web!.page("act", { ...action, ...(frameId ? { frameId } : {}), ...(locate ? { locate } : {}) }, signal);
       workerReplied = true;
       if (typeof reply?.snapshot !== "string") throw new Error("The browser worker returned an invalid DOM snapshot.");
       const { mark, ...page } = reply;
