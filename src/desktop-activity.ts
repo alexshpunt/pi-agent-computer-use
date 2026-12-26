@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { HumanStop } from "./human-stop.ts";
+import type { DesktopMark, MarkResult } from "./desktop-marks.ts";
 import { encodePreview, type ActivityPreview } from "./desktop-activity-preview.ts";
 import type { VisualOptions, VisualSettings } from "./native-visuals.ts";
 
@@ -25,6 +26,8 @@ export type DesktopActivityMessage =
   | { operation: "end"; outcome: End }
   | ({ operation: "action_start"; id: number } & DesktopAction)
   | { operation: "action_end"; id: number; outcome: ActionEnd }
+  | { operation: "mark_start"; generation: number; id: number; mark: DesktopMark }
+  | { operation: "mark_end"; generation: number; id: number; result: MarkResult; final_label?: string }
   | ({ operation: "status_update"; generation: number; sequence: number; name: string; pi_pid: number;
       intent?: string; window?: DesktopWindow } & StatusSample)
   | { operation: "clear_status"; generation: number; sequence: number }
@@ -35,6 +38,7 @@ export interface ActivityConnection {
   readonly richStatus?: boolean;
   readonly sharedCards?: boolean;
   readonly cardPreviews?: boolean;
+  readonly marks?: boolean;
   send(message: DesktopActivityMessage, timeout: number): Promise<boolean>;
 }
 interface State {
@@ -51,6 +55,8 @@ interface State {
 type PreviewSample = { target: DesktopWindow; image: Parameters<typeof encodePreview>[0] };
 type PreviewJob = { state: State; generation: number; sequence: number; sample: PreviewSample };
 const context = new AsyncLocalStorage<{ state: State; generation: number; epoch: number; id: number; finished(): boolean }>();
+/** The session generation whose action may draw marks. */
+const markScope = new AsyncLocalStorage<{ state: State; generation: number }>();
 const ACTION_MS = 100;
 const SESSION_MS = 500;
 const IMPLICIT_INTENT = "Working on the desktop";
@@ -178,7 +184,8 @@ export class DesktopActivity {
   }
 
   private async send(state: State, message: DesktopActivityMessage, timeout: number): Promise<boolean> {
-    if (state !== this.state || (this.humanStop?.stopped && message.operation !== "end")) return false;
+    // A step that was stopped still reports its end, so its mark does not stay running.
+    if (state !== this.state || (this.humanStop?.stopped && message.operation !== "end" && message.operation !== "mark_end")) return false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
@@ -216,7 +223,9 @@ export class DesktopActivity {
     if (!state.connection.persistent || state.phase !== "active" || state.generation !== generation) return;
     void this.send(state, { operation: "status_update", generation, sequence: ++state.sequence,
       name: [...this.displayName()].slice(0, 48).join(""), pi_pid: process.pid,
-      ...(intent !== undefined ? { intent } : {}), ...(window ? { window: nativeWindow(window) } : {}),
+      ...(intent !== undefined ? { intent } : {}),
+      // Marks replace the older cue around the acted window.
+      ...(window && !state.connection.marks ? { window: nativeWindow(window) } : {}),
       ...(state.connection.richStatus ? sample : undefined),
     }, ACTION_MS);
   }
@@ -277,6 +286,32 @@ export class DesktopActivity {
     });
   }
 
+  /** The driver draws marks for this connection, which replace the older action cues. */
+  get marks(): boolean { return this.state?.connection.marks === true; }
+
+  /** Whether labels may show typed text. */
+  get showsTypedText(): boolean { return this.settings.current().typed_text; }
+
+  /**
+   * Show one step of the admitted action on the desktop. Never awaited: input does not wait for the drawing.
+   * `end` sets the result; without it the driver keeps the mark running until the session ends.
+   */
+  mark(mark: DesktopMark): { end(result: MarkResult, finalLabel?: string): void } | undefined {
+    const scope = markScope.getStore(), state = this.state, visuals = this.settings.current();
+    if (!state || scope?.state !== state || state.phase !== "active" || scope.generation !== state.generation ||
+        this.humanStop?.stopped || visuals.preset === "off" || !visuals.activity_cursors) return;
+    const id = ++this.next, { generation } = scope;
+    void this.send(state, { operation: "mark_start", generation, id,
+      mark: mark.window ? { ...mark, window: nativeWindow(mark.window) } : mark }, ACTION_MS);
+    let ended = false;
+    return { end: (result, final_label) => {
+      if (ended) return;
+      ended = true;
+      if (this.state === state && state.generation === generation)
+        void this.send(state, { operation: "mark_end", generation, id, result, ...(final_label ? { final_label } : {}) }, ACTION_MS);
+    } };
+  }
+
   /** Get a native action correlation ID only inside this connection's admitted desktop action. */
   id(connection: ActivityConnection | undefined): number | undefined {
     const scope = context.getStore();
@@ -291,24 +326,34 @@ export class DesktopActivity {
       preview?: (result: NonNullable<T>) => PreviewSample | null | undefined;
     } = {}): Promise<T> {
     const state = this.state;
-    if (!state || signal?.aborted || this.humanStop?.stopped) return context.exit(run);
+    const bare = () => context.exit(() => markScope.exit(run));
+    if (!state || signal?.aborted || this.humanStop?.stopped) return bare();
     if (state.connection.persistent) {
-      if (action.location !== "desktop" || options.eligible === false) {
+      // Marks cover browser pages, which report no native action of their own.
+      const page = state.connection.marks === true && action.location === "browser" && options.eligible !== false;
+      const unreported = async (call: () => Promise<T>) => {
         const generation = state.generation, epoch = this.previewEpoch, id = ++this.next;
         const active = state.phase === "active";
-        const result = await context.exit(run);
+        const result = await call();
         if (active && result && !signal?.aborted) {
           try { if (options.preview?.(result as NonNullable<T>) !== undefined) this.samplePreview(state, generation, epoch, id, null); }
           catch { /* Presentation is best effort. */ }
         }
         return result;
-      }
+      };
+      if (!page && (action.location !== "desktop" || options.eligible === false)) return unreported(bare);
       if (state.beginning) await state.beginning;
       else if (state.phase === "inactive") await this.start(state, IMPLICIT_INTENT, signal);
+      if (page) {
+        if (state !== this.state || state.phase !== "active" || signal?.aborted) return bare();
+        const scope = { state, generation: state.generation };
+        return unreported(() => context.exit(() => markScope.run(scope, run)));
+      }
     }
-    if (state !== this.state || state.phase !== "active" || signal?.aborted) return context.exit(run);
+    if (state !== this.state || state.phase !== "active" || signal?.aborted) return bare();
     const id = ++this.next;
     const generation = state.generation;
+    const scoped = state.connection.marks ? () => markScope.run({ state, generation }, run) : run;
     const epoch = this.epoch;
     const previewEpoch = this.previewEpoch;
     let finished = false;
@@ -328,7 +373,7 @@ export class DesktopActivity {
       const window = location === "desktop" && action.window ? nativeWindow(action.window) : undefined;
       const accepted = await this.send(state, { operation: "action_start", id, kind, location, delivery, ...(window ? { window } : {}) }, ACTION_MS);
       const result = accepted && action.location === "desktop" && !signal?.aborted && state.phase === "active" && state.generation === generation
-        ? await context.run({ state, generation, epoch, id, finished: () => finished }, run) : await context.exit(run);
+        ? await context.run({ state, generation, epoch, id, finished: () => finished }, scoped) : await context.exit(scoped);
       const status = result?.details.status;
       // A pointer candidate may commit only for a normalized delivery receipt.
       const pointer = kind === "click" || kind === "drag" || kind === "scroll";

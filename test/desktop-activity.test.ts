@@ -94,7 +94,7 @@ describe("Windows desktop activity", () => {
     expect(messages()).toEqual([]);
     expect(await activity.begin("Update the form")).toBe("begun");
     expect(messages()).toEqual([
-      { operation: "configure", label: expect.stringContaining("Editor agent"), panel: false, outline: false, point: false },
+      { operation: "configure", label: expect.stringContaining("Editor agent"), panel: false, outline: true, point: false },
       { operation: "begin", intent: "Update the form" },
     ]);
     settings.update({ activity_panel: true, activity_cursors: true });
@@ -105,7 +105,7 @@ describe("Windows desktop activity", () => {
     });
     expect(await activity.end("completed")).toBe("ended");
     expect(messages().slice(2)).toEqual([
-      { operation: "configure", label: expect.stringContaining("Editor agent"), panel: true, outline: false, point: true },
+      { operation: "configure", label: expect.stringContaining("Editor agent"), panel: true, outline: true, point: true },
       { operation: "action_start", id: 1, ...background },
       { operation: "action_end", id: 1, outcome: "completed" },
       { operation: "end", outcome: "completed" },

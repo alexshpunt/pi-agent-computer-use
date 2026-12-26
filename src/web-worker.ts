@@ -15,7 +15,7 @@ import { AgentProfileInUseError, lockAgentProfile } from "./agent-profile-lock.t
 import type { WebAction, WebDownload, WebEvaluation, WebLaunchOptions, WebLogEntry, WebSnapshotOptions, WebTab, WebTarget, WebTimelineEvent } from "./web-browser.ts";
 import type { ConditionResult, UiCondition } from "./ui-conditions.ts";
 import { ariaTreeFromYaml, matchesAriaTemplate } from "./aria-match.ts";
-import { elementRect, framePoint, matchesViewport, pageImageSize, type CssBox, type Derive, type PageFrame, type PageGeometry } from "./web-geometry.ts";
+import { elementRect, framePoint, matchesViewport, pageImageSize, physicalBox, type CssBox, type Derive, type PageFrame, type PageGeometry, type PageMark, type PageScale } from "./web-geometry.ts";
 
 interface Tab { id: string; page: Page; frameRevision: number; title: string; load: WebTab["load"]; opener?: string; dialog?: Dialog; onDialog: Set<() => void> }
 interface DownloadRecord { info: WebDownload; download: Download; done: Promise<void> }
@@ -576,6 +576,33 @@ function snapshotAfterAction(evaluation?: WebEvaluation) {
   return snapshot({}, evaluation).catch(throwPageActionUncertain);
 }
 
+/** Where an action shows, for the mark on the desktop. Best effort and short: the action never waits longer for it. */
+async function pageMark(page: Page, target: Locator | undefined, point?: { x: number; y: number }): Promise<PageMark | undefined> {
+  // An emulated viewport does not match the window on screen, so its positions are not certain.
+  if (page.viewportSize()) return;
+  const read = async (): Promise<PageMark | undefined> => {
+    const element = target && await target.elementHandle({ timeout: 200 });
+    try {
+      const scale: PageScale = await page.evaluate(() => ({ dpr: devicePixelRatio, zoom: visualViewport?.scale ?? 1,
+        left: visualViewport?.offsetLeft ?? 0, top: visualViewport?.offsetTop ?? 0 }));
+      if (point) return { point: physicalBox({ ...point, width: 0, height: 0 }, scale) };
+      if (!element) return;
+      const box = await element.boundingBox();
+      const view = await element.evaluate(node => {
+        const el = node as HTMLInputElement, password = el.type === "password";
+        const button = el.type === "button" || el.type === "submit";
+        const name = el.getAttribute("aria-label") || el.labels?.[0]?.innerText || (button ? el.value : "") || el.getAttribute("placeholder") || el.innerText || "";
+        return { password, name: password ? "" : name.trim().slice(0, 80) };
+      });
+      return { ...(box ? { rect: physicalBox(box, scale) } : {}), ...(view.name ? { name: view.name } : {}), ...(view.password ? { password: true } : {}) };
+    } finally { await element?.dispose(); }
+  };
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 250); });
+  try { return await Promise.race([read().catch(() => undefined), late]); }
+  finally { clearTimeout(timer); }
+}
+
 async function act(action: WebAction & { frameId?: string }) {
   if (action.frameId !== undefined) return clickPageFrame(action);
   // Arbitrary page code and other input can change what a previous image shows.
@@ -693,11 +720,13 @@ async function act(action: WebAction & { frameId?: string }) {
       }
     }
   };
+  const marked = ["click", "hover", "fill", "type", "press", "check", "uncheck", "select", "focus", "scroll", "upload"].includes(action.action)
+    ? await pageMark(page, target || undefined) : undefined;
   const operation = untilDialog(tab, run());
   // Playwright may fail after dispatch, for example on a later timeline event or a failed check postcondition.
   const completion = await (action.action === "wait" || action.action === "wait_load" ? operation : operation.catch(throwPageActionUncertain));
   if (completion === "dialog") note(`${tab.id}: ${action.action} is waiting for the dialog; it may finish after the dialog is handled`);
-  return snapshotAfterAction();
+  return { ...await snapshotAfterAction(), ...(marked ? { mark: marked } : {}) };
 }
 
 /** Sample conditions once in the active tab. Reads only: no input, no waiting for actionability. */
@@ -842,11 +871,12 @@ async function clickPageFrame(action: WebAction & { frameId?: string }) {
     throw stale();
   }
   pageFrame = undefined;
+  const marked = await pageMark(page, undefined, point);
   try {
     const events = action.events!.map(event => event === move ? { ...event, ...point } : event);
     if (await untilDialog(tab, play(page, events, 5000)) === "dialog")
       note(`${tab.id}: click is waiting for the dialog; it may finish after the dialog is handled`);
-    return await snapshot({});
+    return { ...await snapshot({}), ...(marked ? { mark: marked } : {}) };
   } catch (error) {
     throwPageActionUncertain(error);
   }

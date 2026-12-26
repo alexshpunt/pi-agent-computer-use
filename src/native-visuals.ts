@@ -11,7 +11,7 @@ export interface VisualOptions extends Record<DesktopActivitySetting, boolean> {
 }
 const defaults = (): VisualOptions => ({ preset: "full", observations: true, previews: true, pointer: true,
   scroll_drag: true, keyboard: true, typed_text: true, opacity: 0.8, quality: "balanced", reduced_motion: false,
-  activity_panel: false, activity_outlines: false, activity_cursors: true });
+  activity_panel: false, activity_outlines: true, activity_cursors: true });
 /** The settings the native renderer takes; whether typed text is sent at all is decided here. */
 export function nativeVisualOptions(options: VisualOptions): Record<string, unknown> {
   const { typed_text: _typed, activity_panel: _panel, activity_outlines: _outlines, activity_cursors: _cursors, ...native } = options;

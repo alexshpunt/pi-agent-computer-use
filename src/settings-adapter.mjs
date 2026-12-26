@@ -44,7 +44,7 @@ const GROUPS = [
   ] },
   { id: "activity", title: "Desktop activity", rows: [
     bool("activity_panel", "Desktop activity list", "Show working and recently ended agents, and whether anyone is using shared input.", false),
-    bool("activity_outlines", "Agent window outlines", "Mark the window each agent is working in.", false),
+    bool("activity_outlines", "Agent window outlines", "Mark the window each agent is working in.", true),
     bool("activity_cursors", "Labelled agent cursors", "Show each agent's labelled cursor at its last confirmed desktop position while it works.", true),
   ] },
   { id: "visuals", title: "Action visuals", advanced: true, rows: [

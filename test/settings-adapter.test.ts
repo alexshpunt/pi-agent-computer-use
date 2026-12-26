@@ -464,7 +464,7 @@ describe("session overrides", () => {
   });
 
   it("a visual value in the session branch is the fallback only where nothing is saved", async () => {
-    const data = { preset: "full", observations: true, previews: true, pointer: false, scroll_drag: true, keyboard: true, typed_text: true, opacity: 0.3, quality: "balanced", reduced_motion: false, activity_panel: false, activity_outlines: false, activity_cursors: true };
+    const data = { preset: "full", observations: true, previews: true, pointer: false, scroll_drag: true, keyboard: true, typed_text: true, opacity: 0.3, quality: "balanced", reduced_motion: false, activity_panel: false, activity_outlines: true, activity_cursors: true };
     const nodes = [{ id: "a", parent: null }, { id: "b", parent: "a", customType: "computer-use-visuals", data }];
     await session(nodes);
     await set("global", "pointer", true);

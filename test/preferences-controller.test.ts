@@ -27,16 +27,16 @@ test("labelled cursors default to on, and each desktop cue inherits independentl
   const ctx = { cwd: path.join(root, "project"), hasUI: true, isProjectTrusted: () => true, ui: { notify: vi.fn(), setStatus: vi.fn() } } as unknown as ExtensionCommandContext;
   const visuals = new VisualSettings(); visuals.restore({ preset: "full", pointer: false });
   const prefs = new PreferencesController(new CuaImageSettings(), visuals, registerComputerMode(pi));
-  expect(visuals.current()).toMatchObject({ activity_panel: false, activity_outlines: false, activity_cursors: true, pointer: false });
+  expect(visuals.current()).toMatchObject({ activity_panel: false, activity_outlines: true, activity_cursors: true, pointer: false });
   await prefs.set(ctx, "global", "activity_panel", true);
   await prefs.set(ctx, "global", "activity_cursors", true);
-  await prefs.set(ctx, "project", "activity_outlines", true);
+  await prefs.set(ctx, "project", "activity_outlines", false);
   await prefs.set(ctx, "project", "activity_cursors", false);
-  expect(visuals.current()).toMatchObject({ activity_panel: true, activity_outlines: true, activity_cursors: false, pointer: false });
+  expect(visuals.current()).toMatchObject({ activity_panel: true, activity_outlines: false, activity_cursors: false, pointer: false });
   await prefs.set(ctx, "project", "activity_cursors", undefined);
-  expect(visuals.current()).toMatchObject({ activity_panel: true, activity_outlines: true, activity_cursors: true, pointer: false });
-  await prefs.apply({ ...ctx, isProjectTrusted: () => false });
   expect(visuals.current()).toMatchObject({ activity_panel: true, activity_outlines: false, activity_cursors: true, pointer: false });
+  await prefs.apply({ ...ctx, isProjectTrusted: () => false });
+  expect(visuals.current()).toMatchObject({ activity_panel: true, activity_outlines: true, activity_cursors: true, pointer: false });
 });
 
 test("a session Safe selection is not widened by the global default on restore", async () => {

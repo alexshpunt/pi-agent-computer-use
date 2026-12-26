@@ -22,6 +22,7 @@ import { webContentTop, type UiCaptureOptions, type UiElement, type UiResource }
 import { displayMode } from "./display-mode.ts";
 import { isSemanticAction } from "./semantic-actions.ts";
 import type { ActivityKind, DesktopAction, DesktopActivityStatus } from "./desktop-activity.ts";
+import { elementName, looksLabel, readsDisplayLabel, readsLabel, type DesktopMark } from "./desktop-marks.ts";
 import { inheritPreview, lastImage, previewSource } from "./desktop-activity-preview.ts";
 import { accessibleName, ariaRole, checkedState, isVisible, nativeAriaSnapshot, nativeSelector, queryNative, suggestLocator, uniqueNativeLocator, type ParsedSelector } from "./native-locator.ts";
 
@@ -809,8 +810,47 @@ export class ComputerResources {
         address.kind === "machine" && address.part === "displays" && !views?.length);
     if (displayRead && (address.kind === "display" || address.kind === "machine"))
       await this.machineSession(cwd, address.kind === "display" ? address.machine : address.ref, signal);
-    return this.activity(address, this.place(address), "read", signal, () => this.look(address, cwd, views, view, signal), route, true,
-      { eligible: windowRead || displayRead, connect: displayRead, anchor: windowRead });
+    // With marks on the desktop, the user also sees which element or page the agent examines.
+    const place = this.place(address);
+    const examines = !!(place && this.openHost(place.machine)?.desktopActivity?.marks) && (view.kind === "element" || view.kind === "dom");
+    return this.activity(address, this.place(address), "read", signal,
+      () => this.shownLook(address, view, () => this.look(address, cwd, views, view, signal)), route, true,
+      { eligible: windowRead || displayRead || examines, connect: displayRead, anchor: windowRead });
+  }
+
+  /** Run a look while its mark shows on the desktop; without marks it only runs. */
+  private async shownLook<T extends ComputerResult | undefined>(address: ComputerAddress, view: ReturnType<typeof parseComputerViews>, run: () => Promise<T>): Promise<T> {
+    const place = this.place(address);
+    const session = place && this.openHost(place.machine);
+    const activity = session?.desktopActivity;
+    const mark = activity?.marks ? this.lookMark(session!, address, view) : undefined;
+    const shown = mark && activity!.mark(mark);
+    if (!shown) return run();
+    try {
+      const result = await run();
+      const status = result?.details.status;
+      shown.end(status === "refused" || status === "unknown" ? status : "seen");
+      return result;
+    } catch (error) {
+      shown.end(error instanceof ComputerRequestError ? "refused" : "unknown");
+      throw error;
+    }
+  }
+
+  private lookMark(session: NonNullable<ReturnType<ComputerResources["openHost"]>>, address: ComputerAddress,
+    view: ReturnType<typeof parseComputerViews>): DesktopMark | undefined {
+    if (address.kind === "display") {
+      const shown = session.desktopDisplayMark(address.ref);
+      return shown && { kind: "look", label: readsDisplayLabel(shown.number), display: shown.display };
+    }
+    const ref = address.kind === "window" || address.kind === "viewport" ? address.ref
+      : address.kind === "observation" ? this.snapshots.get(address.ref)?.target.window_ref : undefined;
+    const element = view.kind === "element";
+    const shown = ref === undefined ? undefined : session.desktopLookMark(ref, element ? view.hint : undefined);
+    if (!shown) return;
+    const { app, element: examined, ...mark } = shown;
+    return { kind: "look", ...mark,
+      label: element ? looksLabel(elementName(examined)) : readsLabel(app ?? this.titles.get(ref!)) };
   }
   /** Capture frames of a window or display over time for computer_record; the sequence address then takes frame Reads. */
   sequence(address: ComputerAddress, cwd: string, views: readonly string[], signal?: AbortSignal): Promise<ComputerResult | undefined> {

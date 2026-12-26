@@ -181,6 +181,8 @@ export interface WebPage {
   /** The whole retained log when requested; `dropped` entries were evicted before `first_seq`, so earlier history is incomplete. */
   history?: { entries: WebLogEntry[]; first_seq: number; dropped: number };
   evaluation?: WebEvaluation;
+  /** Where the last action shows in the page area; the session draws it and never passes it on. */
+  mark?: import("./web-geometry.ts").PageMark;
 }
 export interface WebOpened {
   pid: number; version: string; url: string; title: string;

@@ -35,6 +35,8 @@ import { ATTACH_APPROVAL_MS } from "./browser-command-line.ts";
 import { derivedPng, pageFramePng } from "./web-capture.ts";
 import type { Derive, PageFrame } from "./web-geometry.ts";
 import type { DesktopAction, DesktopActivity, DesktopActivityStatus, DesktopWindowCaption } from "./desktop-activity.ts";
+import { elementName, failedLabel, inputLabel, pageLabel, verdictLabel, waitsLabel, targetName, type DesktopMark, type MarkElement, type MarkResult } from "./desktop-marks.ts";
+import type { PageMark } from "./web-geometry.ts";
 import { hasPreviewCoverage, markPreview } from "./desktop-activity-preview.ts";
 
 /** Native Windows address. Models use session window references instead. */
@@ -453,6 +455,26 @@ export class ComputerSession {
     return { target, ...(title ? { title } : {}), ...(app ? { app } : {}) };
   }
 
+  /** Where a look at a window draws, from what is already known: it never waits for the window. */
+  desktopLookMark(ref: string, hint?: string): (Pick<DesktopMark, "window" | "window_name" | "window_rect" | "rect"> & { app?: string; element?: MarkElement }) | undefined {
+    const window = this.desktopActivityWindow(ref), entry = this.entries.get(ref);
+    if (!window || !entry) return;
+    const observed = entry.observation;
+    let element;
+    if (hint && observed?.ui) try { element = resolveUi(observed.ui, hint); } catch { /* The read reports a bad hint. */ }
+    const rect = element ? observed!.frames.get(element.element_token) : undefined;
+    const { app, title } = entry.desktopCaption ?? {};
+    return { window, ...(title ? { window_name: title } : {}), ...(app ? { app } : {}),
+      ...(rect && observed?.bounds ? { rect, window_rect: observed.bounds } : {}), ...(element ? { element } : {}) };
+  }
+
+  /** The bounds and list number of a display that is read; the primary display holds the screen origin. */
+  desktopDisplayMark(ref: string): { display: ScreenRect; number: number } | undefined {
+    if (ref === "primary") return { display: { x: 0, y: 0, width: 1, height: 1 }, number: 1 };
+    const bounds = this.displayEntries.get(ref)?.native.bounds;
+    return bounds && { display: bounds, number: [...this.displayEntries.keys()].indexOf(ref) + 1 };
+  }
+
   private overviewSettings(): CuaVisionSettings {
     const settings = this.settings();
     return { ...settings, kernel: this.driver.overviewKernel ?? settings.kernel };
@@ -620,11 +642,34 @@ export class ComputerSession {
     return entry;
   }
 
+  /** The older frames and cursor tags; marks on the desktop replace them. */
+  private get cues(): WindowObserver | undefined { return this.driver.desktopActivity?.marks ? undefined : this.observer; }
+
+  /** Show one native input step on the desktop; `undefined` without marks. Call it before the step is sent. */
+  private stepMark(entry: WindowEntry, observed: Observation, step: InputCommand, safeText: boolean): { end(result: MarkResult, code?: unknown): void } | undefined {
+    const activity = this.driver.desktopActivity;
+    if (!activity?.marks) return;
+    const focused = observed.ui?.elements.find(element => element.focused);
+    const element = step.element_token ? observed.ui?.elements.find(item => item.element_token === step.element_token)
+      : step.x === undefined && ["type_text", "key", "hotkey", "hold", "select_all"].includes(step.action) ? focused : undefined;
+    const label = inputLabel(step, element, presentationDetail(step, safeText && !!focused && !focused.password),
+      activity.showsTypedText && !!element && !element.password);
+    const bounds = observed.bounds, mapping = observed.mapping, window = this.desktopActivityWindow(entry.ref);
+    const rect = element ? observed.frames.get(element.element_token) : undefined;
+    const point = step.x !== undefined && step.y !== undefined && bounds && mapping
+      ? { x: Math.round(bounds.x + mapping.offsetX + step.x * mapping.scale), y: Math.round(bounds.y + mapping.offsetY + step.y * mapping.scale) } : undefined;
+    const title = entry.desktopCaption?.title;
+    const mark = activity.mark({ kind: "act", label, ...(window ? { window } : {}), ...(title ? { window_name: title } : {}),
+      ...(bounds && (rect || point) ? { window_rect: bounds } : {}), ...(rect ? { rect } : {}), ...(point ? { point } : {}),
+      ...(["click", "right_click", "double_click", "invoke"].includes(step.action) ? { ripple: true } : {}) });
+    return mark && { end: (result, code) => mark.end(result, failedLabel(label, result, element, code)) };
+  }
+
   /** Source-associated cue only: no UI strings, guessed coordinates, capture or input. */
   private activity(entry: WindowEntry, mark: HighlightMark, signal?: AbortSignal, image?: Content,
     outcome?: "delivered" | "refused" | "unknown" | "verified", action?: string, typedText?: string): Promise<HighlightResult | undefined> {
     if (!this.allowed(entry) || signal?.aborted) return Promise.resolve(undefined);
-    return notifyWindowObserver(this.observer, entry.target, entry.identity, entry.visualBounds ?? entry.observation?.bounds, signal, mark, image, action, outcome, typedText);
+    return notifyWindowObserver(this.cues, entry.target, entry.identity, entry.visualBounds ?? entry.observation?.bounds, signal, mark, image, action, outcome, typedText);
   }
   private async current(ref: string, signal?: AbortSignal): Promise<WindowEntry | undefined> {
     const entry = this.entries.get(ref);
@@ -939,13 +984,13 @@ export class ComputerSession {
     const bounds = screenRect(source.image.native_bounds);
     if (source.kind === "window") {
       const entry = this.entries.get(String(source.identity.window_ref));
-      if (entry && this.allowed(entry)) await notifyWindowObserver(this.observer, entry.target, entry.identity, bounds, signal,
+      if (entry && this.allowed(entry)) await notifyWindowObserver(this.cues, entry.target, entry.identity, bounds, signal,
         { kind: "inspect" }, image, action);
     } else if (this.desktopWide()) {
       const display = String(source.identity.display_id ?? "primary");
       const original = source.image.original_dimensions;
       const physical = bounds ?? (display === "primary" && original ? { x: 0, y: 0, ...original } : undefined);
-      await notifyHighlight(this.observer, physical ? { display, bounds: physical, mark: { kind: "inspect" },
+      await notifyHighlight(this.cues, physical ? { display, bounds: physical, mark: { kind: "inspect" },
         ...(image?.type === "image" ? { image } : {}), action } : undefined, signal);
     }
   }
@@ -1440,7 +1485,7 @@ export class ComputerSession {
         const id = randomUUID(); const context = this.overview(state!, id, true, images);
         if (entry) { if (!context) throw new Error("CUA returned invalid selected-display raster geometry."); entry.detail = context; }
         else this.displayOverview = context;
-        const highlight = await notifyHighlight(this.observer, context ? { display: entry?.native.display_id ?? "primary",
+        const highlight = await notifyHighlight(this.cues, context ? { display: entry?.native.display_id ?? "primary",
           bounds: entry?.native.bounds ?? { x: 0, y: 0, width: context.originalWidth, height: context.originalHeight },
           ...(images[0]?.type === "image" ? { image: images[0] } : {}) } : undefined, signal);
         if (!this.desktopWide()) return denied();
@@ -1488,7 +1533,7 @@ export class ComputerSession {
         region: { overview: { image_id: overview!.id, dimensions: { width: overview!.width, height: overview!.height }, x: request.x, y: request.y, width: request.width, height: request.height }, native: region },
         native: { resolution: "full", intermediate_pixels: "withheld" }, input: "none" };
       const bounds = entry?.native.bounds ?? { x: 0, y: 0, width: overview!.originalWidth, height: overview!.originalHeight };
-      const highlight = await notifyHighlight(this.observer, { display: entry?.native.display_id ?? "primary", bounds,
+      const highlight = await notifyHighlight(this.cues, { display: entry?.native.display_id ?? "primary", bounds,
         mark: { kind: "detail", region: { x: bounds.x + region.left, y: bounds.y + region.top, width: region.width, height: region.height } }, image: detail.image }, signal);
       if (!this.desktopWide() || signal?.aborted) return this.result("refused", "Display detail revoked or cancelled during frame; pixels withheld.");
       return this.result("observed", `Fresh display ${entry?.native.display_id ?? "primary"} crop: native-local ${region.left},${region.top} ${region.width}x${region.height}, output ${detail.width}x${detail.height}. Read only; no nested crop or input. Paint freshness is unverified.`,
@@ -1521,7 +1566,7 @@ export class ComputerSession {
       if (!window) return this.result("refused", "Window closed during detail; pixels withheld.");
       const bounds = screenRect(window.bounds);
       Object.assign(source, this.domained(sourceIdentity(source.identity, null, window.virtual_desktop, this.platform)));
-      const highlight = await notifyWindowObserver(this.observer, entry.target, entry.identity, bounds, signal,
+      const highlight = await notifyWindowObserver(this.cues, entry.target, entry.identity, bounds, signal,
         { kind: "detail", region: bounds ? windowRegion(request, overview!.windowMapping, bounds) : undefined }, image);
       if (!this.allowed(entry) || signal?.aborted) return this.result("refused", "Window detail revoked or cancelled during frame; pixels withheld.");
       return this.result("observed", "Fresh native window zoom. CUA owns JPEG padding and geometry. Read only; take a new overview before input or another detail.",
@@ -1618,7 +1663,7 @@ export class ComputerSession {
     const extra = { ...this.addressed(entry, state.virtual_desktop), observation_id: id,
       source, granularity, captured: { image: hasImage, ui: hasUi } };
     if (!hasImage) {
-      highlight = quiet || deferPresentation ? undefined : await notifyWindowObserver(this.observer, entry.target, entry.identity, state.window_bounds, signal, { kind: "inspect" });
+      highlight = quiet || deferPresentation ? undefined : await notifyWindowObserver(this.cues, entry.target, entry.identity, state.window_bounds, signal, { kind: "inspect" });
       if (!this.allowed(entry) || signal?.aborted) return this.result("refused", "Observation revoked or cancelled; data withheld.");
       return this.result("observed", `Fresh UI-only window observation: ${ui!.elements.length} UI elements. No pixels or image detail; current hints/tokens only.`, state, { ...extra, ...(highlight ? { highlight } : {}), ui: structuredClone(ui!) });
     }
@@ -1636,7 +1681,7 @@ export class ComputerSession {
     const rendered = await annotateUi(raw, annotationUi, observed.width, observed.height, hasUi && (options.hints ?? settings.hints ?? true), undefined, annotationUi.elements,
       { options: settings.guides, action: observed.actionMark });
     if (!this.allowed(entry) || signal?.aborted) { entry.observation = undefined; entry.detail = undefined; return this.result("refused", "Observation revoked or cancelled during annotation; pixels withheld."); }
-    highlight = quiet || deferPresentation ? undefined : await notifyWindowObserver(this.observer, entry.target, entry.identity, state.window_bounds, signal, undefined, rendered.image);
+    highlight = quiet || deferPresentation ? undefined : await notifyWindowObserver(this.cues, entry.target, entry.identity, state.window_bounds, signal, undefined, rendered.image);
     if (!this.allowed(entry) || signal?.aborted) { entry.observation = undefined; entry.detail = undefined; return this.result("refused", "Observation revoked or cancelled; pixels withheld."); }
     if (rendered.image.type === "image" && hasUi && this.host && !entry.web && hasPreviewCoverage(state, !!query))
       markPreview(rendered.image, entry.ref);
@@ -1797,9 +1842,11 @@ export class ComputerSession {
     const evidence = (outcome: ActionAttempt["outcome"]) => ({ action_attempts: [browserAttempt(action, frameId, outcome)] });
     let workerReplied = false;
     try {
-      const page = await entry.web!.page("act", frameId ? { ...action, frameId } : action, signal);
+      const reply = await entry.web!.page("act", frameId ? { ...action, frameId } : action, signal);
       workerReplied = true;
-      if (typeof page?.snapshot !== "string") throw new Error("The browser worker returned an invalid DOM snapshot.");
+      if (typeof reply?.snapshot !== "string") throw new Error("The browser worker returned an invalid DOM snapshot.");
+      const { mark, ...page } = reply;
+      this.pageMark(entry, action, frameId, mark)?.end("done");
       const observed = this.webObservation(entry, page);
       await this.activity(entry, { kind: "action" }, signal, undefined, "delivered", label, typedText);
       if (!this.allowed(entry) || signal?.aborted) return this.result("unknown",
@@ -1810,8 +1857,22 @@ export class ComputerSession {
       // A failure while handling the reply cannot prove that the worker sent nothing.
       const failure = workerReplied ? new WebError(error instanceof Error ? error.message : String(error), false, true) : error;
       const result = await this.webFailure(entry, failure, true, signal, label, typedText);
+      this.pageMark(entry, action, frameId, undefined)?.end(result.details.status === "unknown" ? "unknown" : "refused");
       return { ...result, details: { ...result.details, ...evidence(result.details.status === "unknown" ? "unknown" : "refused") } };
     }
+  }
+
+  /** Show a performed page action in its browser window; without a certain position only the frame and label show. */
+  private pageMark(entry: WindowEntry, action: WebAction, frameId: string | undefined, shown: PageMark | undefined): { end(result: MarkResult): void } | undefined {
+    const activity = this.driver.desktopActivity, window = this.desktopActivityWindow(entry.ref);
+    if (!activity?.marks || !window) return;
+    const label = pageLabel(action, frameId !== undefined, shown, presentationDetail(action), activity.showsTypedText);
+    if (!label) return;
+    const title = entry.desktopCaption?.title, element = shown?.name ? { name: shown.name } : undefined;
+    const mark = activity.mark({ kind: "act", label, window, ...(title ? { window_name: title } : {}), viewport: true,
+      ...(shown?.rect ? { rect: shown.rect } : {}), ...(shown?.point ? { point: shown.point } : {}),
+      ...(frameId !== undefined || action.action === "click" ? { ripple: true } : {}) });
+    return mark && { end: result => mark.end(result, failedLabel(label, result, element, undefined)) };
   }
 
   /** Whether this window is a browser this session opened or attached, whose pages Playwright drives. */
@@ -1830,6 +1891,8 @@ export class ComputerSession {
    * dispatched. The last sample becomes the window's current observation with fresh input authority.
    */
   waitFor(ref: string, spec: WaitSpec, signal?: AbortSignal): Promise<ComputerResult> {
+    let waiting: { end(result: MarkResult, label?: string): void } | undefined;
+    const label = waitsLabel(spec.conditions);
     return this.queue(async () => {
       const started = performance.now();
       let entry: WindowEntry | undefined;
@@ -1837,6 +1900,7 @@ export class ComputerSession {
       catch (error) { return this.result("refused", `Window lifetime check failed: ${error instanceof Error ? error.message : String(error)}`); }
       if (!entry) return this.entries.has(ref) ? this.denied(ref) : this.result("refused", "Unknown or closed window. Discover again.");
       if (!this.allowed(entry)) return this.denied(entry.ref);
+      waiting = this.waitMark(entry, label, spec);
       let samples = 0, stable = 0, results: ConditionResult[] = [], last: ComputerResult | undefined;
       entry.dom = undefined; entry.windowState = undefined;
       const finish = async (verdict: WaitResult["verdict"], timedOut: boolean, final: ComputerResult | undefined, why?: string): Promise<ComputerResult> => {
@@ -1847,6 +1911,7 @@ export class ComputerSession {
           verdict = "unknown";
           why = "Cancelled; the last sample does not decide the conditions.";
         }
+        waiting?.end(verdict === "satisfied" ? "verified" : verdict === "unsatisfied" ? "not_met" : "unknown", verdictLabel(label, verdict));
         const verification = { verdict, conditions: results, samples, elapsed_ms: Math.round(performance.now() - started), timed_out: timedOut,
           ...(why ? { reason: why } : {}), spec };
         const message = `Verification ${verdict} after ${samples} sample(s) in ${verification.elapsed_ms} ms${timedOut ? " (timed out)" : ""}.${why ? ` ${why}` : ""}`;
@@ -1882,7 +1947,18 @@ export class ComputerSession {
       }
       if (entry.web) last = await this.webFinal(entry, signal);
       return finish("satisfied", false, last);
-    });
+    }).finally(() => waiting?.end("unknown"));
+  }
+
+  private waitMark(entry: WindowEntry, label: string, spec: WaitSpec): { end(result: MarkResult, label?: string): void } | undefined {
+    const activity = this.driver.desktopActivity;
+    if (!activity?.marks) return;
+    const observed = entry.observation, name = targetName(spec.conditions[0]?.target);
+    const element = name ? observed?.ui?.elements.find(item => elementName(item) === name) : undefined;
+    const rect = element ? observed!.frames.get(element.element_token) : undefined;
+    const window = this.desktopActivityWindow(entry.ref), title = entry.desktopCaption?.title;
+    return activity.mark({ kind: "wait", label, ...(window ? { window } : {}), ...(title ? { window_name: title } : {}),
+      ...(rect && observed?.bounds ? { rect, window_rect: observed.bounds } : {}) });
   }
 
   /**
@@ -1982,7 +2058,7 @@ export class ComputerSession {
       // The earlier AX witnesses must prove the same full-resolution width and native source.
       const region = sameBounds && mapping && observed?.width && observed.height && mapping.scale * observed.width === captured.details.state?.screenshot_width && mapping.scale * observed.height === captured.details.state?.screenshot_height
         ? windowRegion({ image_id: "viewport", ...rect }, { ...mapping, scale: 1 }, bounds) : undefined;
-      const highlight = await notifyWindowObserver(this.observer, entry.target, entry.identity, bounds, signal,
+      const highlight = await notifyWindowObserver(this.cues, entry.target, entry.identity, bounds, signal,
         region ? { kind: "detail", region } : { kind: "inspect" }, image);
       if (!this.allowed(entry) || signal?.aborted) return this.result("refused", "Viewport source revoked or cancelled; pixels withheld.");
       return this.result("observed", "", undefined, highlight ? { highlight } : {});
@@ -2413,7 +2489,10 @@ export class ComputerSession {
             nativeStep.element_token = resolveUi(observed.ui, hint).element_token;
           }
           const element = observed.ui?.elements.find(e => e.element_token === nativeStep.element_token);
-          if (element?.enabled === false) throw Error("The observed target is disabled. No input was dispatched.");
+          if (element?.enabled === false) {
+            this.stepMark(entry, observed, nativeStep, false)?.end("refused");
+            throw Error("The observed target is disabled. No input was dispatched.");
+          }
           if (!isSemanticAction(nativeStep.action) && element?.bounds.window_image && observed.width && observed.height) {
             const r = element.bounds.window_image;
             if (r.x >= observed.width || r.y >= observed.height || r.x + r.width <= 0 || r.y + r.height <= 0)
@@ -2487,7 +2566,7 @@ export class ComputerSession {
             const typedText = ["type_text", "set_value"].includes(step.action)
               ? typedElement && !typedElement.password ? shownTypedText(step.text) : undefined
               : presentationDetail(step, !batch && step.action !== "timeline" && !!focusedElement && !focusedElement.password);
-            let highlight = await notifyWindowObserver(this.observer, entry.target, entry.identity, observed.bounds, signal, mark, undefined, activityAction, undefined, typedText);
+            let highlight = await notifyWindowObserver(this.cues, entry.target, entry.identity, observed.bounds, signal, mark, undefined, activityAction, undefined, typedText);
             if (signal?.aborted) return finish(this.result("refused", "Cancelled during action mark; input was not dispatched."), "Cancelled during action mark.");
             if (!this.inputAllowed(entry)) return finish(this.denied(entry.ref), "Permission revoked during action mark.");
             if (batch && performance.now() - started >= SEQUENCE_ELAPSED_MS) return finish(this.result("refused", "Sequence time budget reached."), `${SEQUENCE_ELAPSED_MS / 60000} min elapsed budget reached during admission; no more steps dispatched.`);
@@ -2508,6 +2587,7 @@ export class ComputerSession {
             const nativeSignal = batch ? undefined : signal;
             const yoloDispatch = this.getMode() === "yolo";
             this.nativeInputsInFlight++;
+            const shown = this.stepMark(entry, observed, step, !batch && step.action !== "timeline");
             let native: DriverResult;
             try {
               attempts.push(nativeAttempt(index, name, args));
@@ -2518,12 +2598,13 @@ export class ComputerSession {
             } catch (error) {
               // Cancellation or transport loss may leave a scheduled native timeline running after this promise rejects.
               if (yoloDispatch) this.unconfirmedUnsafeWork = true;
+              shown?.end("unknown");
               throw error;
             } finally { this.nativeInputsInFlight--; }
             row.completion_ms = performance.now() - started;
-            if (!this.inputAllowed(entry) || (!batch && signal?.aborted)) return finish(this.result("unknown",
+            if (!this.inputAllowed(entry) || (!batch && signal?.aborted)) { shown?.end("unknown"); return finish(this.result("unknown",
               "Input was dispatched before permission was revoked or cancellation. Outcome withheld; native input may still have completed. Do not replay blindly."),
-              "In-flight outcome withheld after revocation/cancellation.");
+              "In-flight outcome withheld after revocation/cancellation."); }
             const state = native.structuredContent ?? {};
             const nativeMessage = native.content.filter(c => c.type === "text").map(c => c.text).join("\n");
             // Three physical Escape presses stop input: nothing more is sent, and a running string or timeline stops part way.
@@ -2546,6 +2627,7 @@ export class ComputerSession {
             const receipt = isolatedPointerUnconfirmed && state.code === undefined ? { ...state, code: "isolated_pointer_unconfirmed" } : state;
             const pointerNote = isolatedPointerUnconfirmed ? "Windows did not confirm pointer input in this isolated session. Read the window before retrying." : "";
             row.status = status; inFlight = false;
+            shown?.end(stopped ? "stopped" : status === "delivered" ? "done" : status, state.code);
             const capability = actionCapability(step.action, name, delivery_mode ?? "background", status, receipt,
               { platform: this.driver.platform, message: nativeMessage });
             row.action_capability = capability;
@@ -2564,7 +2646,7 @@ export class ComputerSession {
                   basis: target ? "completed_native_token_target" : "completed_native_click_receipt" }
                 : { reason: "Native action did not report usable target geometry." };
             }
-            highlight = await notifyWindowObserver(this.observer, entry.target, entry.identity, observed.bounds, signal,
+            highlight = await notifyWindowObserver(this.cues, entry.target, entry.identity, observed.bounds, signal,
               { kind: "action", ...(resolvedPoint ? { point: resolvedPoint } : step.element_token && mark.region ? { region: mark.region } : {}) }, undefined, activityAction, status, typedText);
             if (!this.inputAllowed(entry) || (!batch && signal?.aborted)) {
               entry.lastAction = { reason: "In-flight pointer outcome was withheld after revocation or cancellation." };
