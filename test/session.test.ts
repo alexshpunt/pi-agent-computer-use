@@ -1,5 +1,8 @@
 import { expect, test, vi } from "vitest";
 import { ComputerSession, type Driver, type WindowTarget } from "../src/session.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { ComputerResources } from "../src/computer-resources.ts";
+import { registerStandaloneTools } from "../src/standalone-tools.ts";
 
 const target = { pid: 42, window_id: 100 };
 function fixture() {
@@ -240,6 +243,47 @@ test("YOLO reads existing windows, keeps separate observations, and refuses cros
   }, undefined);
 });
 
+test("computer_search renders identity refusals on metadata-only rows without disrupting other windows", async () => {
+  const { session, driver, replaceWindows } = fixture();
+  const unavailable = { pid: 43, window_id: 101, title: "Denied", window_ref: "forged", owned: true, elements: ["private"] };
+  const noExtendedError = { pid: 44, window_id: 102, title: "No code" };
+  const controllable = { ...target, title: "Controllable" };
+  replaceWindows([unavailable, noExtendedError, controllable]);
+  vi.mocked(driver.identity).mockImplementation(async window => window.pid === controllable.pid ? "fixture-marker" :
+    { reason: "marker_write_failed", operation: "SetProp", win32_error: window.pid === unavailable.pid ? 5 : 0 });
+  const resources = new ComputerResources(async () => session, () => session.close());
+  const registerTool = vi.fn<ExtensionAPI["registerTool"]>();
+  registerStandaloneTools({ on: vi.fn(), registerTool } as unknown as ExtensionAPI, resources, "Fixture guide.");
+  const search = registerTool.mock.calls.find(([tool]) => tool.name === "computer_search")![0];
+  for (let i = 0; i < 2; i++) {
+    const found = await search.execute("search", { path: "computer:machine/local/windows", query: "" }, undefined, undefined, { cwd: process.cwd() } as never);
+    const [shown] = found.content;
+    expect(shown).toMatchObject({ type: "text" });
+    if (shown.type !== "text") throw Error("Expected rendered search text");
+    expect(shown.text).toMatch(/^\(no controllable reference\) \| Denied \| .*Windows refused to establish window identity \(SetProp, Win32 5: access denied\)/m);
+    expect(shown.text).toMatch(/^\(no controllable reference\) \| No code \| .*SetProp, no extended error/m);
+    expect(shown.text).toMatch(/^computer:[^ ]+ \| Controllable \|/m);
+    const rows = (found.details as Awaited<ReturnType<typeof session.windows>>["details"]).state!.windows as { window_ref?: string }[];
+    expect(rows.map(row => row.window_ref)).toEqual([undefined, undefined, expect.any(String)]);
+    expect(rows[0]).toMatchObject({ window_access: { observe: "metadata", input: "none" } });
+    expect(rows[0]).not.toHaveProperty("owned");
+    expect(rows[0]).not.toHaveProperty("elements");
+    expect(rows[2]).toMatchObject({ window_access: { observe: "window", input: "conditional" } });
+    expect(shown.text).toContain('"window_access":{"observe":"metadata","input":"none"}');
+  }
+  expect(driver.close).not.toHaveBeenCalled();
+});
+
+test("discovery propagates peer failures instead of presenting a target refusal", async () => {
+  const { session, driver } = fixture();
+  vi.mocked(driver.identity).mockRejectedValueOnce(Error("Window identity peer exited."));
+  const found = await session.windows();
+  expect(found.details.status).toBe("refused");
+  expect(found.content[0]).toMatchObject({ text: expect.stringContaining("Window identity peer exited.") });
+  expect(found.details.state?.windows).toBeUndefined();
+  expect(driver.close).toHaveBeenCalledOnce();
+});
+
 test("a closed or recycled HWND retires its reference before observation or input", async () => {
   const { session, driver, reuseHandle } = fixture();
   const { ref, observed } = await readExisting(session);
@@ -249,6 +293,17 @@ test("a closed or recycled HWND retires its reference before observation or inpu
     action: "type_text", text: "Do not dispatch", element_token: "s1:0" })).details.status).toBe("refused");
   expect((await session.observe(ref)).details.status).toBe("refused");
   expect(driver.call).toHaveBeenCalledTimes(before);
+});
+
+test("verification that finds no marker retires the ref without recreating it", async () => {
+  const { session, driver } = fixture();
+  const { ref } = await readExisting(session);
+  vi.mocked(driver.call).mockClear();
+  vi.mocked(driver.identity).mockClear().mockResolvedValueOnce({ reason: "marker_missing" });
+  // The next identity call would return the old value again, but the retired ref must not be checked.
+  for (let i = 0; i < 2; i++) expect((await session.observe(ref)).details.status).toBe("refused");
+  expect(driver.identity).toHaveBeenCalledExactlyOnceWith(target, false, undefined);
+  expect(driver.call).not.toHaveBeenCalled();
 });
 
 test("dispatch consumes its observation even when the native outcome is unknown", async () => {

@@ -14,6 +14,7 @@ import { diffIsEmpty, type PixelReport, type StateDiff } from "./successor.ts";
 import type { PixelBox } from "./pixel-diff.ts";
 import { computerActionRenderer, computerReadRenderer, computerSearchRenderer } from "./computer-renderers.ts";
 import type { ComputerSession, ComputerResult, ComputerMode, Content } from "./session.ts";
+import { WINDOW_EFFECT_TEXT } from "./window-effect.ts";
 import { fillToolNames, IDE_TOOL_NAMES, type ComputerToolNames } from "./tool-names.ts";
 
 const owns = (source: unknown): source is string => typeof source === "string" && source.startsWith("computer:");
@@ -42,7 +43,7 @@ export const computerViewsHelp = (names: ComputerToolNames) => [
   `region:x,y,w,h — part of a display observation.`,
   `frames:first|last|all|endpoints|changed or frames:{indexes|from,to,as:sheet|max|min} — frames of a sequence.`,
 ].join("\n");
-export const COMPUTER_SEARCH_HELP = "computer:machine/<name>/windows or /apps, or an observation address.";
+export const COMPUTER_SEARCH_HELP = "computer:machine/<name>/windows, /window-metadata (no new markers, refs or capture), /apps, or an observation address. For local Windows notification icons and the hidden-icons button use computer_tray in YOLO.";
 export const COMPUTER_DELETE_HELP = "computer:window/… closes that window (?force=true kills its hung app if this session opened it); computer:sandbox/…, computer:machine/<name> and computer:session release what they name.";
 /** Each Insert command the typed tools replaced, by the tool that does it now. */
 const REPLACED: [RegExp, string][] = [
@@ -120,7 +121,7 @@ export function presentComputerResult(result: ComputerResult, full = false): str
       lines.push(`Condition ${i + 1}: ${target}${check} → ${condition.verdict}${condition.observed != null && !tree ? ` (observed ${JSON.stringify(seen)})` : ""}${condition.reason ? `; ${label(condition.reason)}` : ""}`);
       if (tree) lines.push("Received aria snapshot:", ...condition.observed!.split("\n"));
     });
-    if (d.ui) lines.push(`UI: collected=${d.ui.collected}, complete=${d.ui.complete}, truncated=${d.ui.truncated}. Read or Search the observation for elements and hints.`);
+    if (d.ui) lines.push(`UI: collected=${d.ui.collected}, complete=${d.ui.complete}, truncated=${d.ui.truncated}${d.ui.truncation_reason === "timeout" ? ", reason=timeout" : ""}. Read or Search the observation for elements and hints.`);
     // A browser page's last sample is a fresh snapshot: show it like a dom Read, so the next step needs no Read.
     if (d.dom) {
       if (d.dom.truncated) lines.push("Snapshot truncated; Read the window with dom:{\"target\":...,\"depth\":...} to narrow it.");
@@ -154,7 +155,7 @@ export function presentComputerResult(result: ComputerResult, full = false): str
     // With a successor, the compact change list replaces the full snapshot; Read the observation for all of it.
     if (!d.successor) lines.push(...d.dom.snapshot.split("\n"));
   } else if (d.ui) {
-    lines.push(`UI: collected=${d.ui.collected}, complete=${d.ui.complete}, truncated=${d.ui.truncated || d.ui.projection_truncated}`);
+    lines.push(`UI: collected=${d.ui.collected}, complete=${d.ui.complete}, truncated=${d.ui.truncated || d.ui.projection_truncated}${d.ui.truncation_reason === "timeout" ? ", reason=timeout" : ""}`);
     // A changes Read lists only the difference; the observation still holds, and Search finds, the whole UI.
     if (d.changes?.diff) lines.push(`Since ${computerSource("observation", d.changes.since!)}:`, ...diffLines(d.changes.diff));
     else if (d.changes?.reason) lines.push(d.changes.reason);
@@ -163,6 +164,7 @@ export function presentComputerResult(result: ComputerResult, full = false): str
     else if (!d.changes?.diff) for (const e of d.ui.elements) lines.push(`${e.hint} | ${label(e.role)} | ${label(e.name)} | ${label(e.value)} | enabled=${e.enabled} | image_bounds=${JSON.stringify(e.bounds.window_image ?? null)}`);
   } else if (d.status === "listed") {
     if (state.remote_session === true) lines.push(`These displays belong to a Remote Desktop session: ${REMOTE_DESKTOP_DISPLAY}`);
+    if (state.metadata_only === true) lines.push("Metadata only. No window references issued; control was not tested.");
     for (const kind of ["windows", "apps", "displays"] as const) {
       const rows = state[kind];
       if (!Array.isArray(rows)) continue;
@@ -174,7 +176,12 @@ export function presentComputerResult(result: ComputerResult, full = false): str
           : kind === "apps" && typeof row.app_ref === "string" ? computerSource("app", row.app_ref) : "(no controllable reference)";
         const metadata = Object.fromEntries(["pid", "window_id", "bounds", "minimized", "owned", "width", "height", "primary"]
           .filter(key => row[key] !== undefined).map(key => [key, row[key]]));
-        lines.push(`${shown} | ${label(row.name ?? row.title ?? row.app)} | ${JSON.stringify(metadata)}`);
+        if (kind === "windows") {
+          if (state.metadata_only && typeof row.app_name === "string") metadata.app_name = label(row.app_name);
+          metadata.window_access = row.window_access;
+        }
+        const unavailable = kind === "windows" && !source && typeof row.unavailable === "string" ? ` | ${label(row.unavailable)}` : "";
+        lines.push(`${shown} | ${label(row.name ?? row.title ?? row.app ?? row.app_name)} | ${JSON.stringify(metadata)}${unavailable}`);
       }
     }
   } else {
@@ -212,10 +219,19 @@ export function presentComputerResult(result: ComputerResult, full = false): str
     lines.push(`OCR: ${d.text_lines.length} lines; boxes in ${d.viewport ? "pixels of the viewport's image" : "this observation's overview pixels"}. Recognised text can be wrong; confirm with pixels or UI before acting on it.`);
     for (const line of d.text_lines) lines.push(`"${label(line.text)}" | x=${line.x} y=${line.y} w=${line.width} h=${line.height}`);
   }
+  if (d.window_changes) {
+    const { effect, appeared, disappeared, foreground_before, foreground_after } = d.window_changes;
+    lines.push(`Cross-window effect: ${WINDOW_EFFECT_TEXT[effect]}.`);
+    if (appeared.length) lines.push(`Other windows of the same process appeared: ${JSON.stringify(appeared)}.`);
+    if (disappeared.length) lines.push(`Other windows of the same process closed or became hidden: ${JSON.stringify(disappeared)}.`);
+    if (foreground_before || foreground_after) lines.push(`Foreground: ${foreground_before ?? "(unknown)"} -> ${foreground_after ?? "(unknown)"}.`);
+    lines.push("Sampled around the action; not proof of cause. Search and verify before sending further input.");
+  }
   if (d.successor) {
     const s = d.successor, diff = s.diff;
     lines.push(s.observation_id ? `Successor: ${computerSource("observation", s.observation_id)}` : `Successor: none. ${s.reason ?? ""}`);
-    if (diff) lines.push(...diffLines(diff, true));
+    if (diff && d.window_changes && !diff.note && diffIsEmpty(diff)) lines.push("No change detected in the original window's comparison.");
+    else if (diff) lines.push(...diffLines(diff, true));
     // Without a successor, the reason already follows "Successor: none".
     else if (s.reason && s.observation_id) lines.push(s.reason);
   }
@@ -250,13 +266,14 @@ function diffLines(diff: StateDiff, afterAction = false): string[] {
   const nothing = !afterAction ? `Nothing changed ${subject} since that observation.`
     : `Nothing changed ${subject}${diff.waited_ms !== undefined ? ` within ${diff.waited_ms} ms` : ""} after the action. Check that the target was right before acting again; do not replay blindly.`;
   const uiChanged = total > 0 || Object.keys(page).length > 0;
+  const noChanges = diff.note ? (pixels ? ["No pixel change detected."] : []) : [nothing];
   return [...Object.entries(page).map(([key, change]) => `Changed ${key}: ${JSON.stringify(change![0])} → ${JSON.stringify(change![1])}`),
-    ...(diffIsEmpty(diff) ? [nothing] : diff.kind === "pixels" ? [] : [`Changes: ${diff.counts.changed} changed, ${diff.counts.added} added, ${diff.counts.removed} removed`]),
+    ...(diffIsEmpty(diff) ? noChanges : diff.kind === "pixels" || (!uiChanged && diff.note) ? [] : [`Changes: ${diff.counts.changed} changed, ${diff.counts.added} added, ${diff.counts.removed} removed`]),
     ...diff.changed.map(line => `~ ${label(line)}`), ...diff.added.map(line => `+ ${label(line)}`), ...diff.removed.map(line => `- ${label(line)}`),
     ...(omitted > 0 ? [`${omitted} more changes are not listed; Search or Read the new observation for them.`] : []),
     ...(pixels && !diffIsEmpty(diff) ? pixelLines(pixels, uiChanged) : []),
     ...(afterAction && !pixels && diff.kind === "ui" ? ["Pixels were not compared: the input observation had no pixels."] : []),
-    ...(diff.unsettled ? [`The window was still changing ${diff.waited_ms} ms after the action; the successor shows it at that moment.`] : []),
+    ...(diff.unsettled ? [`Stability was not confirmed within ${diff.waited_ms} ms after the action. The successor shows the last sample.`] : []),
     ...(diff.note ? [diff.note] : [])];
 }
 
@@ -344,6 +361,7 @@ export interface ComputerReceipt {
   action_attempts?: ComputerResult["details"]["action_attempts"];
   /** Per-step results of a native sequence. */
   steps?: { index: number; action: unknown; status: unknown; verdict?: string; reason?: string }[];
+  window_changes?: ComputerResult["details"]["window_changes"];
   /** Compact change list from the action's input observation to `observation`. */
   changes?: { kind: string; changed: string[]; added: string[]; removed: string[]; counts: { changed: number; added: number; removed: number };
     page?: Record<string, unknown>; note?: string };
@@ -384,6 +402,7 @@ export function computerReceipt(source: string, action: string | null, outcome: 
     ...(d.action_attempts?.length ? { action_attempts: d.action_attempts } : {}),
     ...(Array.isArray(sequence.steps) ? { steps: (sequence.steps as Record<string, unknown>[]).map(step => ({ index: step.index as number, action: step.action, status: step.status })) } : {}),
     ...(d.successor?.diff ? { changes: d.successor.diff } : {}),
+    ...(d.window_changes ? { window_changes: d.window_changes } : {}),
     text: outcome.text,
   };
 }

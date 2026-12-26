@@ -37,6 +37,8 @@ import type { Derive, PageFrame, PageMark } from "./web-geometry.ts";
 import type { DesktopAction, DesktopActivity, DesktopActivityStatus, DesktopWindowCaption } from "./desktop-activity.ts";
 import { elementName, failedLabel, inputLabel, pageLabel, verdictLabel, waitsLabel, targetName, type DesktopMark, type MarkElement, type MarkResult } from "./desktop-marks.ts";
 import { hasPreviewCoverage, markPreview } from "./desktop-activity-preview.ts";
+import { identityUnavailableText, type IdentityResult } from "./window-identity.ts";
+import { TrayController, type TrayReceipt } from "./tray.ts";
 
 /** Native Windows address. Models use session window references instead. */
 export interface WindowTarget { pid: number; window_id: number }
@@ -111,7 +113,7 @@ export interface Driver {
   beginDesktopActivity?(intent: string, signal?: AbortSignal): Promise<DesktopActivityStatus>;
   connectDesktopActivity?(signal?: AbortSignal): Promise<boolean>;
   call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<DriverResult>;
-  identity(target: WindowTarget, create: boolean, signal?: AbortSignal): Promise<string | undefined>;
+  identity(target: WindowTarget, create: boolean, signal?: AbortSignal): Promise<IdentityResult>;
   /**
    * A second driver process on the same desktop for captures that run while this one acts: a driver answers one call
    * at a time, so a capture sent during a long drag would wait for its end. Absent where only one connection exists.
@@ -223,6 +225,14 @@ export interface ComputerResult {
     verification?: WaitResult & { spec: WaitSpec };
     /** The observation taken after an action and its compact difference from the action's input observation. */
     successor?: { observation_id?: string; diff?: StateDiff; reason?: string };
+    /** Metadata delta, not causality or an input address. The effect classifies what the action did across windows. */
+    window_changes?: {
+      effect: "new_window" | "window_closed" | "app_exited" | "focus_moved" | "no_observable_change" | "unknown";
+      appeared: string[];
+      disappeared: string[];
+      foreground_before?: string;
+      foreground_after?: string;
+    };
     /** A `changes` Read: this UI compared with the window's previous observation, or why there is no comparison. */
     changes?: { since?: string; diff?: StateDiff; reason?: string };
     /** The UI walk as a Playwright aria snapshot (YAML), for an aria Read. */
@@ -274,6 +284,20 @@ export function textMatcher(query?: string): (text: string) => boolean {
   const needle = query.toLowerCase();
   return text => text.toLowerCase().includes(needle);
 }
+/** Unbound rows are samples, never addresses. Do not forward driver-supplied refs, ownership or UI data. */
+function windowMetadata(native: Record<string, unknown>) {
+  const bounds = screenRect(native.bounds);
+  return {
+    ...(Number.isSafeInteger(native.pid) ? { pid: native.pid as number } : {}),
+    ...(Number.isSafeInteger(native.window_id) ? { window_id: native.window_id as number } : {}),
+    ...(typeof native.title === "string" ? { title: native.title } : {}),
+    ...(typeof native.app_name === "string" ? { app_name: native.app_name } : {}),
+    ...(typeof native.minimized === "boolean" ? { minimized: native.minimized } : {}),
+    ...(bounds ? { bounds } : {}),
+    window_access: { observe: "metadata", input: "none" } as const,
+  };
+}
+
 interface DisplayEntry { ref: string; topology: string; native: NativeDisplay; detail?: DetailContext }
 /** One input sequence: enough for a long drawing or form program in one call, still bounded so a runaway program stops. */
 export const SEQUENCE_STEPS = 2000;
@@ -600,6 +624,7 @@ export class ComputerSession {
   }
 
   private async failed(error: unknown, dispatched: boolean): Promise<ComputerResult> {
+    this.trayController.clear();
     this.entries.clear(); this.displayEntries.clear(); this.displayOverview = undefined; this.uiImages = []; this.sequences.clear();
     await this.driver.close().catch(() => undefined);
     const reason = error instanceof Error ? error.message : String(error);
@@ -622,23 +647,25 @@ export class ComputerSession {
     throw new Error(`Driver returned no structured ${name} result.`);
   }
 
-  private async register(target: WindowTarget, signal?: AbortSignal): Promise<WindowEntry | undefined> {
-    if (this.driver.windowLifetime === false) return undefined;
+  private async register(target: WindowTarget, signal?: AbortSignal): Promise<{ entry: WindowEntry; unavailable?: never } | { entry?: never; unavailable: string }> {
+    if (this.driver.windowLifetime === false)
+      return { unavailable: `window_lifetime_unavailable: ${this.platform}. Window control is deferred; no reusable-ID substitute.` };
     if (!Number.isSafeInteger(target.pid) || target.pid <= 0 || !Number.isSafeInteger(target.window_id) || target.window_id <= 0)
-      return undefined;
+      return { unavailable: identityUnavailableText() };
     const identity = await this.driver.identity(target, true, signal);
-    if (!identity) return undefined;
+    if (typeof identity !== "string" || !identity)
+      return { unavailable: identityUnavailableText(typeof identity === "string" ? undefined : identity) };
     const visualBounds = screenRect((target as WindowTarget & { bounds?: unknown }).bounds);
     for (const entry of this.entries.values()) {
       if (entry.target.pid === target.pid && entry.target.window_id === target.window_id && entry.identity === identity) {
         if (visualBounds) entry.visualBounds = visualBounds;
-        return entry;
+        return { entry };
       }
     }
     const entry: WindowEntry = { ref: "w-" + randomUUID(), target: { pid: target.pid, window_id: target.window_id }, identity, owned: false, visualBounds,
       web: this.browsers.get(`${target.pid}:${target.window_id}`) };
     this.entries.set(entry.ref, entry);
-    return entry;
+    return { entry };
   }
 
   /** The older frames and cursor tags; marks on the desktop replace them. */
@@ -691,8 +718,51 @@ export class ComputerSession {
     return state.windows as Record<string, unknown>[];
   }
 
-  /** Discover permitted window metadata. Safe never adopts outside-session windows or grants their same-PID siblings. */
-  windows(signal?: AbortSignal, query?: string): Promise<ComputerResult> {
+  /** Sample only this window's siblings. Never register them, adopt them in Safe, or grant input. */
+  siblingWindows(ref: string, signal?: AbortSignal): Promise<Map<number, string> | undefined> {
+    return this.queue(async () => {
+      const entry = this.entries.get(ref);
+      const permitted = () => this.desktopWide() && !signal?.aborted && this.platform === "windows" && !this.driver.sourceDomain;
+      if (!entry || !permitted()) return;
+      const { pid, window_id } = entry.target;
+      const state = await this.state("list_windows", { pid }, signal).catch(() => undefined);
+      if (!permitted() || !Array.isArray(state?.windows)) return;
+      const siblings = new Map<number, string>();
+      for (const row of state.windows) {
+        if (!row || row.pid !== pid || !Number.isSafeInteger(row.window_id) || row.window_id <= 0 || row.window_id === window_id) continue;
+        siblings.set(row.window_id, typeof row.title === "string" && row.title ? row.title.slice(0, 160) : "(untitled)");
+      }
+      return siblings;
+    });
+  }
+
+  /** The foreground owner, for telling a focus handoff from no change. Same gating as siblingWindows; never an input route. */
+  foregroundOwner(signal?: AbortSignal): Promise<{ pid: number; name: string; window?: number } | undefined> {
+    return this.queue(async () => {
+      if (!this.desktopWide() || signal?.aborted || this.platform !== "windows" || this.driver.sourceDomain || !this.host) return undefined;
+      return this.host.foregroundOwner().catch(() => undefined);
+    });
+  }
+
+  /** Whether the target window's process still exists. Undefined means "could not check", not "exited". */
+  processAlive(pid: number, signal?: AbortSignal): Promise<boolean | undefined> {
+    if (!this.host || signal?.aborted) return Promise.resolve(undefined);
+    return this.host.processAlive(pid, signal).catch(() => undefined);
+  }
+
+  private readonly trayController = new TrayController();
+  /** Explorer's tray is not an ordinary app window. Never issue a window ref for it. */
+  tray(ref?: string, signal?: AbortSignal): Promise<TrayReceipt> {
+    return this.queue(async () => {
+      const allowed = () => this.desktopWide() && this.platform === "windows" && !this.driver.sourceDomain && !this.scope.lease;
+      if (ref !== undefined) this.nativeInputsInFlight++;
+      try { return await this.trayController.run(this.driver, this.host, allowed, this.claims, ref, signal); }
+      finally { if (ref !== undefined) this.nativeInputsInFlight--; }
+    });
+  }
+
+  /** Metadata-only discovery never creates a marker or returns a ref. Safe still verifies existing owned lifetimes. */
+  windows(signal?: AbortSignal, query?: string, metadataOnly = false): Promise<ComputerResult> {
     return this.queue(async () => {
       if (signal?.aborted) return this.result("refused", "Cancelled before discovery.");
       try {
@@ -706,17 +776,31 @@ export class ComputerSession {
           // An anchored regex names the title or the app alone, so each is tried as well as both together.
           if (![native.title, native.app_name, `${native.app_name} ${native.title}`].some(text => matches(String(text ?? "")))) continue;
           const known = owned.find(entry => entry.target.pid === native.pid && entry.target.window_id === native.window_id);
-          const entry = this.getMode() === "safe"
-            ? known && await this.current(known.ref, signal)
+          const safe = this.getMode() === "safe";
+          const { entry, unavailable } = safe || metadataOnly
+            ? { entry: safe && known ? await this.current(known.ref, signal) : undefined, unavailable: undefined }
             : await this.register(native as unknown as WindowTarget, signal);
-          if (this.getMode() === "safe" && (!entry || !entry.owned)) continue;
+          if ((safe || this.getMode() === "safe") && !entry?.owned) continue;
+          if (metadataOnly) {
+            windows.push({ ...windowMetadata(native), ...(entry?.owned ? { owned: true } : {}) });
+            continue;
+          }
           if (entry && epoch !== undefined && epoch === this.desktopActivity?.metadataEpoch && this.allowed(entry))
             entry.desktopCaption = { epoch, title: activityCaptionText(native.title, 120), app: activityCaptionText(native.app_name, 64) };
-          windows.push({ ...native, ...(entry ? { ...this.addressed(entry, native.virtual_desktop), owned: entry.owned } : { unavailable: this.driver.windowLifetime === false ? `window_lifetime_unavailable: ${this.platform}. Window control is deferred; no reusable-ID substitute.` : "Cannot establish window lifetime identity.",
-            source_identity: this.domained(sourceIdentity({ session_id: this.sessionId, pid: native.pid as number, window_id: native.window_id as number }, null, undefined, this.platform)) }) });
+          if (entry) {
+            windows.push({ ...native, ...this.addressed(entry, native.virtual_desktop), owned: entry.owned,
+              window_access: { observe: "window", input: this.inputAllowed(entry) ? "conditional" : "none" } });
+          } else {
+            const metadata = windowMetadata(native);
+            windows.push({ ...metadata, unavailable: unavailable ?? identityUnavailableText(),
+              source_identity: this.domained(sourceIdentity({ session_id: this.sessionId,
+                ...(metadata.pid !== undefined ? { pid: metadata.pid } : {}), ...(metadata.window_id !== undefined ? { window_id: metadata.window_id } : {}) }, null, undefined, this.platform)) });
+          }
         }
-        return this.result("listed", "Permitted window discovery. Safe lists session-opened windows only. Use window_ref only where native lifetime is supported; Linux/macOS currently expose metadata without control. Native desktop membership is sampled and incomplete; discovery does not activate or switch desktops.",
-          { windows: this.getMode() === "safe" ? windows.filter(window => "owned" in window && window.owned) : windows });
+        if (signal?.aborted) return this.result("refused", "Cancelled during discovery; window metadata withheld.");
+        return this.result("listed", metadataOnly ? "Window metadata only. No references issued or input eligibility tested."
+          : "Permitted window discovery. Safe lists session-opened windows only. Use window_ref only where native lifetime is supported; Linux/macOS currently expose metadata without control. Native desktop membership is sampled and incomplete; discovery does not activate or switch desktops.",
+          { ...(metadataOnly ? { metadata_only: true } : {}), windows: this.getMode() === "safe" ? windows.filter(window => "owned" in window && window.owned) : windows });
       } catch (error) { return this.failed(error, false); }
     });
   }
@@ -771,7 +855,7 @@ export class ComputerSession {
         const target = windows[0] as unknown as WindowTarget;
         this.browsers.set(`${target.pid}:${target.window_id}`, launched.browser);
         this.browserWork.set(launched.browser, { summary: "Open browser", startedAt: Date.now() });
-        const entry = await this.register(target, signal);
+        const { entry } = await this.register(target, signal);
         if (!entry) throw Error("The browser window lifetime could not be established.");
         if (unapproved && this.getMode() !== "yolo") throw new Error("Mode changed while the unapproved browser was starting.");
         entry.owned = true;
@@ -927,7 +1011,7 @@ export class ComputerSession {
           if (native.pid !== pid && appName(String(native.app_name ?? "")) !== appName(selected.name) && !reported) continue;
           // Treat baseline addresses as existing even if a handle is recycled during launch: fail closed.
           if (before.has(`${native.pid}:${native.window_id}`)) continue;
-          const entry = await this.register(native as unknown as WindowTarget, signal);
+          const { entry } = await this.register(native as unknown as WindowTarget, signal);
           if (entry) candidates.push(entry);
         }
         if (candidates.length) break;
@@ -1582,7 +1666,7 @@ export class ComputerSession {
           output: { width: state.width, height: state.height, bytes: bytes.length, mimeType: image.mimeType, hash: createHash("sha256").update(bytes).digest("hex") }, input: "none" } }, images);
     } catch { return this.result("refused", "Window detail failed; pixels and diagnostics withheld. Observe again."); }
   }
-  private async capture(entry: WindowEntry, signal?: AbortSignal, query?: string, options: UiCaptureOptions = {}, quiet = false, deferPresentation = false): Promise<ComputerResult> {
+  private async capture(entry: WindowEntry, signal?: AbortSignal, query?: string, options: UiCaptureOptions = {}, quiet = false, deferPresentation = false, walkTimeoutMs = 5000): Promise<ComputerResult> {
     validateUiCapture(options);
     // A native capture keeps the page's DOM snapshot: reading changes nothing, so both stay current until input.
     entry.windowState = undefined;
@@ -1598,7 +1682,7 @@ export class ComputerSession {
       ...(options.scale !== undefined ? { scale: options.scale } : {}), ...(options.hints !== undefined ? { hints: options.hints } : {}), ...(options.guides ? { guides: options.guides } : {}) });
     const native = await this.driver.call("get_window_state", {
       ...entry.target,
-      ...(hasUi ? { max_elements: options.max_elements ?? 200, max_depth: options.max_depth ?? 15, timeout_ms: 5000, ...(query ? { query } : {}) }
+      ...(hasUi ? { max_elements: options.max_elements ?? 200, max_depth: options.max_depth ?? 15, timeout_ms: walkTimeoutMs, ...(query ? { query } : {}) }
         : { include_accessibility_tree: false }),
       ...(hasImage ? { max_image_dimension: nativeImageCap(settings) } : { include_screenshot: false }),
     }, signal);
@@ -2000,14 +2084,14 @@ export class ComputerSession {
    * A full-resolution capture of a window for input in one of its viewports: it becomes the window's current
    * observation. Quiet, like a successor, so points of the window's latest image keep their meaning.
    */
-  observeFull(ref: string, signal?: AbortSignal, granularity: "image" | "full" = "full"): Promise<ComputerResult> {
+  observeFull(ref: string, signal?: AbortSignal, granularity: "image" | "full" = "full", walkTimeoutMs?: number): Promise<ComputerResult> {
     return this.queue(async () => {
       if (signal?.aborted) return this.result("refused", "Cancelled before observation.");
       try {
         const entry = await this.current(ref, signal);
         if (!entry) return this.entries.has(ref) ? this.denied(ref) : this.result("refused", "Unknown or closed window_ref. Discover again.");
         if (!this.allowed(entry)) return this.denied(entry.ref);
-        return await this.capture(entry, signal, undefined, { granularity, maxLongEdge: FULL_RESOLUTION, scale: 1, hints: false }, true);
+        return await this.capture(entry, signal, undefined, { granularity, maxLongEdge: FULL_RESOLUTION, scale: 1, hints: false }, true, false, walkTimeoutMs);
       } catch (error) { return this.failed(error, false); }
     });
   }
@@ -2075,14 +2159,14 @@ export class ComputerSession {
    * A fresh observation without the human frame, for successors: UI-only by default, or with
    * pixels at a given overview size so they compare with an earlier capture.
    */
-  observeQuiet(ref: string, signal?: AbortSignal, options: UiCaptureOptions = { granularity: "ui" }): Promise<ComputerResult> {
+  observeQuiet(ref: string, signal?: AbortSignal, options: UiCaptureOptions = { granularity: "ui" }, walkTimeoutMs?: number): Promise<ComputerResult> {
     return this.queue(async () => {
       if (signal?.aborted) return this.result("refused", "Cancelled before observation.");
       try {
         const entry = await this.current(ref, signal);
         if (!entry) return this.entries.has(ref) ? this.denied(ref) : this.result("refused", "Unknown or closed window_ref. Discover again.");
         if (!this.allowed(entry)) return this.denied(entry.ref);
-        return await this.capture(entry, signal, undefined, options, true);
+        return await this.capture(entry, signal, undefined, options, true, false, walkTimeoutMs);
       } catch (error) { return this.failed(error, false); }
     });
   }
@@ -2714,7 +2798,7 @@ export class ComputerSession {
 
   /** A window the driver named by its handle: its title, and its address where this session may act on it. YOLO adopts it; Safe never does. */
   private async windowName(window: NamedWindow, signal?: AbortSignal): Promise<string> {
-    const registered = this.getMode() === "yolo" ? await this.register(window, signal).catch(() => undefined) : undefined;
+    const registered = this.getMode() === "yolo" ? (await this.register(window, signal).catch(() => undefined))?.entry : undefined;
     const entry = registered && this.allowed(registered) ? registered : undefined;
     return `${window.title ? `"${window.title}"` : "an untitled window"}${entry ? ` (${computerSource("window", entry.ref)})` : ""}`;
   }
@@ -2774,6 +2858,7 @@ export class ComputerSession {
       this.watcher = undefined;
       await Promise.allSettled([...this.watchDirs].map(dir => rm(dir, { recursive: true, force: true })));
       this.watchDirs.clear();
+      this.trayController.clear();
       this.entries.clear(); this.displayEntries.clear(); this.displayOverview = undefined; this.uiImages = []; this.sequences.clear();
       const browsers = [...this.browsers.values()];
       const cleanup = await Promise.allSettled(browsers.map(browser => browser.close()));

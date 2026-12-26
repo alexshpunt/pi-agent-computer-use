@@ -3,6 +3,9 @@ import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 import { displayModes as nativeDisplayModes, type DisplayModes } from "./display-mode.ts";
 import { powershellOf, runPowerShell, runnerFiles, type CommandRunner, type RunnerFiles } from "./runner.ts";
+import { runDesktop, supportsDesktopHelper } from "./windows-desktop-helper.ts";
+import { windowsFolder } from "./windows-system.ts";
+import type { TrayButton } from "./tray.ts";
 /** The Chromium switch a WebView2 app gets for debugging; port 0 lets each app choose a free port. */
 export const WEBVIEW2_DEBUGGING = "--remote-debugging-port=0";
 /** Quote one argument for a Windows command line as CommandLineToArgvW and the C runtime read it back. */
@@ -13,6 +16,8 @@ export function windowsArgument(value: string): string {
 
 /** One app process as Windows reports it; `responding` is false when its UI thread stopped handling messages. */
 export interface ProcessHealth { pid: number; name: string; responding: boolean; memory_mb: number; cpu_seconds: number }
+/** A process token's security context. `readable` is false when the token could not be opened, so integrity/elevation are unknown, not low; `denied`/`win32_error` then say which step failed. */
+export interface ProcessSecurity { pid: number; session_id: number; integrity: string | null; integrity_rid: number | null; elevated: boolean | null; readable: boolean; denied?: string | null; win32_error?: number }
 /** A recognised line of text with its box in the pixels of the image that was read. */
 export interface TextLine { text: string; x: number; y: number; width: number; height: number; words: { text: string; x: number; y: number; width: number; height: number }[] }
 
@@ -41,8 +46,11 @@ export class MachineHost {
   /** This session's folder in the machine's Windows temp directory, created on first use; `wsl` is the runner's own path. */
   files(): Promise<{ windows: string; wsl: string }> {
     this.folder ??= (async () => {
-      const windows = await this.powershell(`$d = Join-Path ([IO.Path]::GetTempPath()) 'pi-computer-use\\${this.folderId}'; New-Item -ItemType Directory -Force -Path $d | Out-Null; $d`);
+      const native = supportsDesktopHelper(this.runner);
+      const windows = native ? `${(await windowsFolder(this.runner, "TEMP")).replace(/\\+$/, "")}\\pi-computer-use\\${this.folderId}`
+        : await this.powershell(`$d = Join-Path ([IO.Path]::GetTempPath()) 'pi-computer-use\\${this.folderId}'; New-Item -ItemType Directory -Force -Path $d | Out-Null; $d`);
       const wsl = await this.fs.native(windows);
+      if (native) await this.fs.mkdir(wsl);
       return { windows, wsl };
     })();
     this.folder.catch(() => { this.folder = undefined; });
@@ -85,6 +93,7 @@ export class MachineHost {
    */
   async closeWindow(pid: number, window: number, timeoutMs: number): Promise<"closed" | "open" | "refused"> {
     if (![pid, window, timeoutMs].every(value => Number.isSafeInteger(value) && value > 0)) throw new Error("Invalid window to close.");
+    if (supportsDesktopHelper(this.runner)) return runDesktop(this.runner, "close-window", { pid, window, timeoutMs }, { timeoutMs: timeoutMs + 20_000 });
     const out = await this.powershell(`Add-Type -Name Close -Namespace PiComputerUse -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);'
 $h = [IntPtr]${window}
 function Present { $p = [uint32]0; [void][PiComputerUse.Close]::GetWindowThreadProcessId($h, [ref]$p); [PiComputerUse.Close]::IsWindow($h) -and $p -eq ${pid} }
@@ -103,6 +112,7 @@ while ((Get-Date) -lt $deadline) { if (-not (Present)) { 'closed'; exit }; Start
    */
   async processHealth(pid: number, window?: number): Promise<ProcessHealth | undefined> {
     if (!Number.isSafeInteger(pid) || pid <= 0 || (window !== undefined && (!Number.isSafeInteger(window) || window <= 0))) return undefined;
+    if (supportsDesktopHelper(this.runner)) return await runDesktop<ProcessHealth | null>(this.runner, "process-health", { pid, window }, { timeoutMs: 20_000 }) ?? undefined;
     const responding = window === undefined ? "$p.Responding"
       : `-not (Add-Type -PassThru -Name Hung -Namespace PiComputerUse -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr window);')::IsHungAppWindow([IntPtr]${window})`;
     const out = await this.powershell(`$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { @{ pid = $p.Id; name = $p.ProcessName; responding = [bool](${responding}); memory_mb = [math]::Round($p.WorkingSet64 / 1MB); cpu_seconds = [math]::Round($p.CPU, 1) } | ConvertTo-Json -Compress }`, undefined, 20_000);
@@ -114,11 +124,15 @@ while ((Get-Date) -lt $deadline) { if (-not (Present)) { 'closed'; exit }; Start
    * folder and return its name. Fails with a clear message when the machine has no active playback device.
    */
   async recordAudio(seconds: number, name: string): Promise<string> {
-    const script = await this.put("audio-loopback.ps1", await readFile(new URL("../scripts/audio-loopback.ps1", import.meta.url)));
     const folder = await this.files();
+    const path = `${folder.windows}\\${checkedName(name)}`, timeoutMs = seconds * 1000 + 30_000;
     try {
-      await this.runner.run(powershellOf(this.runner), ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, String(seconds), `${folder.windows}\\${checkedName(name)}`],
-        { timeoutMs: seconds * 1000 + 30_000 });
+      if (supportsDesktopHelper(this.runner)) await runDesktop(this.runner, "record-audio", { seconds, path }, { timeoutMs });
+      else {
+        const source = await readFile(new URL("../native/desktop-host/Audio.cs", import.meta.url), "utf8");
+        const script = await this.put("audio-loopback.ps1", Buffer.from(`param([double]$Seconds, [string]$Path)\n$ErrorActionPreference = 'Stop'\nAdd-Type -TypeDefinition @'\n${source}\n'@\n[PiLoopback]::Record($Seconds, $Path)\n`));
+        await this.runner.run(powershellOf(this.runner), ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, String(seconds), path], { timeoutMs });
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(/0x80070490|Element not found/.test(message) ? "That machine has no active playback device to record from."
@@ -133,6 +147,7 @@ while ((Get-Date) -lt $deadline) { if (-not (Present)) { 'closed'; exit }; Start
    * whoever starts it, and stays until turned off. Returns the value now set for that exe, if any.
    */
   async webview2Debugging(app: string, enabled: boolean): Promise<string | undefined> {
+    if (supportsDesktopHelper(this.runner)) return await runDesktop<string | null>(this.runner, "webview-policy", { app, enabled }, { timeoutMs: 180_000 }) || undefined;
     const key = "HKCU:\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments";
     const name = app.replace(/'/g, "''");
     const change = enabled
@@ -151,10 +166,12 @@ while ((Get-Date) -lt $deadline) { if (-not (Present)) { 'closed'; exit }; Start
 
   /**
    * Start an executable with extra environment variables and return its process ID. CUA's launch has no environment,
-   * so this starts the process from PowerShell; the caller binds its window as for any launch.
+   * so the host starts it separately; the caller binds its window as for any launch.
    */
   async startProcess(path: string, args: string[], environment: Record<string, string>): Promise<number> {
-    const spec = Buffer.from(JSON.stringify({ path, args: args.map(windowsArgument).join(" "), environment }), "utf8").toString("base64");
+    const commandLine = args.map(windowsArgument).join(" ");
+    if (supportsDesktopHelper(this.runner)) return runDesktop(this.runner, "start-process", { path, arguments: commandLine, environment }, { timeoutMs: 30_000 });
+    const spec = Buffer.from(JSON.stringify({ path, args: commandLine, environment }), "utf8").toString("base64");
     // The variables go into this PowerShell's own environment, which Start-Process passes on. Start-Process also keeps
     // the app from inheriting this call's output pipes, which would hold the call open for the app's lifetime.
     const out = await this.powershell(`$s = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${spec}')) | ConvertFrom-Json
@@ -165,8 +182,19 @@ $a = @{ FilePath = $s.path; PassThru = $true }; if ($s.args) { $a.ArgumentList =
     if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("The process did not report an ID; do not relaunch blindly.");
     return pid;
   }
-  /** The process that owns the foreground window. */
-  async foregroundOwner(): Promise<{ pid: number; name: string } | undefined> {
+  /** Explorer-owned UIA buttons only. No keyboard, point input, or PowerShell fallback. */
+  trayList(signal?: AbortSignal): Promise<TrayButton[]> {
+    if (!this.runner.windows || this.runner.ssh) throw new Error("Tray discovery requires the local Windows host.");
+    return runDesktop(this.runner, "tray-list", {}, { timeoutMs: 8000, signal });
+  }
+  trayInvoke(button: TrayButton, identity: string, signal?: AbortSignal): Promise<boolean> {
+    if (!this.runner.windows || this.runner.ssh) throw new Error("Tray actions require the local Windows host.");
+    return runDesktop(this.runner, "tray-invoke", { ...button, identity }, { timeoutMs: 8000, signal });
+  }
+
+  /** The process that owns the foreground window, with the window handle so a same-process focus change is visible. */
+  async foregroundOwner(): Promise<{ pid: number; name: string; window?: number } | undefined> {
+    if (supportsDesktopHelper(this.runner)) return await runDesktop<{ pid: number; name: string; window?: number } | null>(this.runner, "foreground-owner", {}, { timeoutMs: 20_000 }) ?? undefined;
     const out = await this.powershell(`Add-Type -Name F -Namespace PiComputerUse -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint p);'
 $p = 0; [void][PiComputerUse.F]::GetWindowThreadProcessId([PiComputerUse.F]::GetForegroundWindow(), [ref]$p)
 $proc = Get-Process -Id $p -ErrorAction SilentlyContinue
@@ -174,13 +202,34 @@ if ($proc) { @{ pid = [int]$p; name = $proc.ProcessName } | ConvertTo-Json -Comp
     return out ? JSON.parse(out) : undefined;
   }
 
+  /**
+   * Whether a process still exists, so a window that vanished can be told apart from an app that exited. Native only;
+   * undefined when the helper is unavailable, which is "could not check", not "exited".
+   */
+  async processAlive(pid: number, signal?: AbortSignal): Promise<boolean | undefined> {
+    if (!supportsDesktopHelper(this.runner)) return undefined;
+    return (await runDesktop<{ alive: boolean } | null>(this.runner, "process-alive", { pid }, { timeoutMs: 20_000, signal }))?.alive;
+  }
+
+  /**
+   * A process token's integrity level, elevation, and session. Read-only and never elevated; `undefined` means the
+   * helper is unavailable or the process exited, and `readable: false` means the token could not be opened.
+   */
+  async processSecurity(pid: number): Promise<ProcessSecurity | undefined> {
+    if (!supportsDesktopHelper(this.runner)) return undefined;
+    return await runDesktop<ProcessSecurity | null>(this.runner, "process-security", { pid }, { timeoutMs: 20_000 }) ?? undefined;
+  }
+
   /** The clipboard's image as PNG bytes, or undefined when it holds no image. */
   async clipboardImage(): Promise<Buffer | undefined> {
     const folder = await this.files();
     const name = `clipboard-${Date.now()}.png`;
-    const saved = await this.powershell(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $i = [Windows.Forms.Clipboard]::GetImage(); if ($i) { $i.Save('${folder.windows.replace(/'/g, "''")}\\${name}', [Drawing.Imaging.ImageFormat]::Png); 'saved' }`, undefined, 20_000);
-    if (saved !== "saved") return undefined;
-    try { return await this.get(name); }
+    try {
+      const saved = supportsDesktopHelper(this.runner)
+        ? await runDesktop<boolean>(this.runner, "clipboard-image", { path: `${folder.windows}\\${name}` }, { timeoutMs: 20_000 })
+        : (await this.powershell(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $i = [Windows.Forms.Clipboard]::GetImage(); if ($i) { $i.Save('${folder.windows.replace(/'/g, "''")}\\${name}', [Drawing.Imaging.ImageFormat]::Png); 'saved' }`, undefined, 20_000)) === "saved";
+      if (saved) return await this.get(name);
+    }
     finally { await this.fs.remove(await this.inFolder(name)).catch(() => undefined); }
   }
 
@@ -202,8 +251,9 @@ if ($proc) { @{ pid = [int]$p; name = $proc.ProcessName } | ConvertTo-Json -Comp
     const name = `ocr-${Date.now()}-${Math.random().toString(36).slice(2)}.png`;
     const path = await this.put(name, png);
     try {
-      const out = await this.powershell(OCR_SCRIPT.replace("__PATH__", path.replace(/'/g, "''")), undefined, 60_000);
-      const lines = out ? JSON.parse(out) as TextLine[] : [];
+      const lines = supportsDesktopHelper(this.runner)
+        ? await runDesktop<TextLine[]>(this.runner, "ocr", { path }, { timeoutMs: 60_000 })
+        : JSON.parse(await this.powershell(OCR_SCRIPT.replace("__PATH__", path.replace(/'/g, "''")), undefined, 60_000) || "[]") as TextLine[];
       return lines.map(line => ({ ...box(line), words: line.words.map(word => box(word) as TextLine["words"][number]) }));
     } finally {
       await this.fs.remove(await this.inFolder(name)).catch(() => undefined);

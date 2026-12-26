@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fetchRuntime, loadBundledRuntime, PACKAGED_RUNTIME, readRuntimePins, type BundledRuntime } from "./native-runtime.ts";
-import { runPowerShell, WINDOWS_POWERSHELL, type CommandRunner } from "./runner.ts";
+import type { CommandRunner } from "./runner.ts";
+import { windowsFolder } from "./windows-system.ts";
 import { RemotePreparationPending, RemotePreparationUncertain } from "./remote-provision-error.ts";
 import { installRemoteWindowsRuntime } from "./remote-windows-runtime.ts";
 
@@ -15,9 +16,7 @@ async function localRuntime(signal?: AbortSignal): Promise<BundledRuntime> {
 
 /** Ask the remote Windows host for its own user folder; never guess a Windows username. */
 async function remoteLocalAppData(runner: CommandRunner, signal?: AbortSignal): Promise<string> {
-  const windows = await runPowerShell(runner, WINDOWS_POWERSHELL,
-    "[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)", { signal, timeoutMs: 15_000 });
-  if (!/^[A-Za-z]:\\/.test(windows) || /[\r\n]/.test(windows)) throw new Error("remote_runtime_local_appdata_unavailable");
+  const windows = await windowsFolder(runner, "LOCALAPPDATA", signal);
   const native = (await runner.run("wslpath", ["-u", windows], { signal, timeoutMs: 10_000 })).trim();
   if (!path.posix.isAbsolute(native) || /[\r\n]/.test(native)) throw new Error("remote_runtime_local_appdata_unavailable");
   return native;

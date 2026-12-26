@@ -146,6 +146,11 @@ export function evaluateNative(ui: UiResource, conditions: readonly UiCondition[
     }
     if (condition.is === "focused") return known(element.focused ?? null, true);
     if (condition.value !== undefined || condition.contains !== undefined) {
+      // A field's accessible label is not its entered value. Long text storage can combine label and value.
+      if (condition.value !== undefined && /^(edit|textbox|combobox)$/i.test(element.role ?? "")) {
+        if (element.value === null) return { index, verdict: "unknown", reason: "The field reports no value; its label cannot verify input." };
+        if (element.text_truncated) return { index, verdict: "unknown", reason: "The field text was truncated; its exact value cannot be verified." };
+      }
       if (observed === null) return { index, verdict: "unknown", reason: "The element reports no value or name." };
       if (element.text_truncated && full === undefined) return { index, verdict: "unknown", observed, reason: "The element text was truncated at 1024 characters." };
       const ok = condition.value !== undefined ? observed === condition.value : observed.includes(condition.contains!);

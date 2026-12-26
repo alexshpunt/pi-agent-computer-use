@@ -112,6 +112,10 @@ function places(elements: readonly UiElement[]): Map<UiElement, string> {
  * from a partial walk may be truncation, not removal.
  */
 export function diffUi(before: UiResource, after: UiResource): StateDiff {
+  // A failed walk is not a snapshot of an empty window. Still compare any independent pixels.
+  const missing = [before, after].filter(ui => !ui.elements.length && (ui.complete !== true || ui.truncated));
+  if (missing.length) return { kind: "ui", changed: [], added: [], removed: [], counts: { changed: 0, added: 0, removed: 0 },
+    note: `UI comparison unknown: ${missing.some(ui => ui.truncation_reason === "timeout") ? "a native UI walk timed out" : "an incomplete UI walk returned no controls"}. Read again before relying on control state.` };
   const key = (element: UiElement) => `${element.role ?? ""}\u0000${element.name ?? ""}`;
   const pool = new Map<string, UiElement[]>();
   for (const element of before.elements) pool.set(key(element), [...(pool.get(key(element)) ?? []), element]);

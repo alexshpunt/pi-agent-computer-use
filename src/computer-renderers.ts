@@ -87,7 +87,7 @@ const KINDS: Record<string, string> = { w: "window", o: "observation", s: "seque
 function addressWords(address: string): { what: string; machine?: string } {
   const short = /^computer:([a-z0-9_-]+)\/([wosabd])(\d+[a-z]{2})(?:\/([a-z0-9_-]+))?$/.exec(address.replace(/\?.*$/, ""));
   if (short) return { what: `${KINDS[short[2]]} ${short[2]}${short[3]}${short[4] ? `/${short[4]}` : ""}`, machine: short[1] };
-  const machine = /^computer:machine\/([^/?]+)(?:\/(windows|apps|displays))?/.exec(address);
+  const machine = /^computer:machine\/([^/?]+)(?:\/(windows|window-metadata|apps|displays))?/.exec(address);
   if (machine) return { what: machine[2] ? `${machine[1]} ${machine[2]}` : `machine ${machine[1]}`, machine: machine[1] };
   if (address === "computer:session") return { what: "session" };
   return { what: last(address) };
@@ -102,7 +102,7 @@ export function resourceHeading(tool: string, rawArgs: unknown, describe?: Descr
   const qualifiers: string[] = [];
   if (typeof args.query === "string") qualifiers.push(`“${oneLine(args.query, 60)}”`);
   if (views.length) qualifiers.push(`views ${views.join(",")}`);
-  if (machine && !/^machine /.test(what) && !/^[a-z0-9_-]+ (windows|apps|displays)$/.test(what)) qualifiers.push(machine);
+  if (machine && !/^machine /.test(what) && !/^[a-z0-9_-]+ (windows|window-metadata|apps|displays)$/.test(what)) qualifiers.push(machine);
   return { tool, primary: { text: title ? `“${oneLine(title, 60)}”` : what }, qualifiers, details: [["path", path], ...argumentDetails(args).filter(([key]) => key !== "path")] };
 }
 
@@ -246,7 +246,13 @@ export function readOutcome(result: ToolResult, isError: boolean, describe?: Des
 
 function listedRow(kind: "window" | "app" | "display", item: Record<string, unknown>, describe?: DescribeAddress): string {
   void describe;
-  if (kind === "window") return [str(item.app_name), str(item.title) ? `“${oneLine(item.title, 70)}”` : undefined, sizeFact(item.bounds), item.owned === true ? "yours" : undefined].filter(Boolean).join("  ");
+  if (kind === "window") {
+    const access = record(item.window_access);
+    const status = access.observe === "metadata" ? "metadata only" : access.input === "none" ? "read only"
+      : access.input === "conditional" ? "input subject to checks" : undefined;
+    return [str(item.app_name), str(item.title) ? `“${oneLine(item.title, 70)}”` : undefined, sizeFact(item.bounds),
+      item.owned === true ? "yours" : undefined, status, str(item.unavailable) ? oneLine(item.unavailable, 120) : undefined].filter(Boolean).join("  ");
+  }
   if (kind === "app") return oneLine(item.name ?? item.launch_path ?? "");
   return [str(item.display_id) ?? str(item.name), sizeFact(item.bounds), item.primary === true ? "primary" : undefined].filter(Boolean).join("  ");
 }

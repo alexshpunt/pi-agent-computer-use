@@ -8,7 +8,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Content, Driver, DriverResult, WindowTarget } from "./session.ts";
 
 import type { ComputerConfig } from "./config.ts";
-import { WindowIdentity, hostIdentityPeer, remoteIdentityPeer } from "./window-identity.ts";
+import { WindowIdentity, hostIdentityPeer, remoteIdentityPeer, type IdentityResult } from "./window-identity.ts";
 import { SingleConnectionHttpTransport } from "./http-transport.ts";
 import { SSH_OPTIONS, localRunner, remoteCommand, sshRunner } from "./runner.ts";
 import { directWindowsRunner, remoteWindowsSha256, sessionSshArguments, windowsSshRunner } from "./windows-ssh.ts";
@@ -236,7 +236,7 @@ export class McpDriver implements Driver {
   }
 
   /** Bind a native lifetime only where supported. Unsupported platforms never start a Windows peer. */
-  identity(target: WindowTarget, create: boolean, signal?: AbortSignal): Promise<string | undefined> {
+  identity(target: WindowTarget, create: boolean, signal?: AbortSignal): Promise<IdentityResult> {
     signal?.throwIfAborted();
     return this.windowIdentity?.identify(target, create, signal) ?? Promise.resolve(undefined);
   }

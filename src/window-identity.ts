@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { connect, type Socket } from "node:net";
 import { connectRelay, type RelayCredentials } from "./relay-auth.ts";
 import { createInterface } from "node:readline";
@@ -6,6 +5,7 @@ import type { Readable, Writable } from "node:stream";
 import type { WindowTarget } from "./session.ts";
 import { powershellOf, type CommandRunner } from "./runner.ts";
 import { identityScriptPath } from "./windows-ssh.ts";
+import { desktopHelper, supportsDesktopHelper } from "./windows-desktop-helper.ts";
 
 /** A line-oriented connection to one window identity peer. Ending input makes the peer remove its markers and exit. */
 export interface IdentityChannel {
@@ -20,15 +20,73 @@ export interface IdentityChannel {
 }
 export type IdentityConnector = () => Promise<IdentityChannel>;
 
-/** Start the identity peer as a Windows PowerShell child of the runner: this host, or another machine over SSH. */
+export type IdentityUnavailable =
+  | { reason: "window_unavailable" | "owner_mismatch" | "marker_missing" }
+  | { reason: "marker_write_failed"; operation: "SetProp"; win32_error?: number;
+      /** Integrity of the target window's process when readable, e.g. "High"; explains a UIPI denial. */
+      target_integrity?: string; target_elevated?: boolean;
+      /** Integrity of this host's process when readable, e.g. "Medium". */
+      host_integrity?: string };
+/** Undefined is an unspecified refusal (legacy peers) or an unsupported lifetime backend. */
+export type IdentityResult = string | IdentityUnavailable | undefined;
+
+function decodeIdentity(line: string): IdentityResult {
+  const state = JSON.parse(line);
+  const invalid = () => new Error("Invalid window identity response.");
+  if (!state || typeof state !== "object" || Array.isArray(state)) throw invalid();
+  const { identity, unavailable, error } = state;
+  if (error !== undefined) {
+    if (typeof error !== "string" || !error || identity !== undefined || unavailable !== undefined) throw invalid();
+    throw new Error(error);
+  }
+  if (typeof identity === "string" && identity && unavailable === undefined) return identity;
+  if (identity !== null) throw invalid();
+  if (unavailable === undefined) return undefined; // Legacy PowerShell/guest protocol.
+  if (!unavailable || typeof unavailable !== "object" || Array.isArray(unavailable)) throw invalid();
+  const { reason, operation, win32_error, target_integrity, target_elevated, host_integrity } = unavailable;
+  switch (reason) {
+    case "window_unavailable": case "owner_mismatch": case "marker_missing": return { reason };
+    case "marker_write_failed": {
+      if (operation !== "SetProp") throw invalid();
+      if (win32_error !== undefined && !(Number.isInteger(win32_error) && win32_error >= 0 && win32_error <= 0xffffffff)) throw invalid();
+      return { reason, operation, win32_error,
+        ...(typeof target_integrity === "string" && target_integrity ? { target_integrity } : {}),
+        ...(typeof target_elevated === "boolean" ? { target_elevated } : {}),
+        ...(typeof host_integrity === "string" && host_integrity ? { host_integrity } : {}) };
+    }
+  }
+  throw invalid();
+}
+
+export function identityUnavailableText(failure?: IdentityUnavailable): string {
+  switch (failure?.reason) {
+    case "window_unavailable": return "The window no longer resolves to a Windows owner.";
+    case "owner_mismatch": return "The window is owned by a different process than the one discovered.";
+    case "marker_missing": return "The window lifetime marker is missing.";
+    case "marker_write_failed": {
+      let text = `Windows refused to establish window identity (${failure.operation}${failure.win32_error
+        ? `, Win32 ${failure.win32_error}${failure.win32_error === 5 ? ": access denied" : ""}` : ", no extended error"}).`;
+      // An access-denied property write is typically a UIPI integrity boundary. Explain it even when the target's
+      // own token is unreadable: a lower-integrity host being denied is itself evidence the target sits at an equal
+      // or higher level. Never assert a specific level that was not actually read.
+      if (failure.win32_error === 5) {
+        const target = failure.target_integrity
+          ? `the target window runs at ${failure.target_integrity} integrity${failure.target_elevated ? " (elevated)" : ""}`
+          : "the target's integrity level could not be read from this session, itself consistent with an equal or higher (often elevated) level";
+        const host = failure.host_integrity ? `this session runs at ${failure.host_integrity} integrity` : "this session's integrity level could not be read";
+        text += ` ${target[0].toUpperCase()}${target.slice(1)}; ${host}. This is typically Windows UIPI, which blocks writing window properties from a lower to a higher integrity level, so this window cannot carry a lifetime marker and cannot be safely targeted without elevation.`;
+      }
+      return text;
+    }
+    default: return "Cannot establish window lifetime identity.";
+  }
+}
+
+/** Start the identity peer on the controlled desktop. Windows-only SSH still stages its legacy peer. */
 export function hostIdentityPeer(runner: CommandRunner): IdentityConnector {
   return async () => {
-    // Over SSH to a Windows machine without WSL a command line holds no script this long: it runs from the helper's folder.
-    const viaFile = runner.windows && runner.ssh;
-    const script = viaFile ? "" : await readFile(new URL("../scripts/window-identity.ps1", import.meta.url), "utf8");
-    const child = runner.spawn(powershellOf(runner), viaFile
-      ? ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", identityScriptPath(runner.ssh!)]
-      : ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")]);
+    const child = supportsDesktopHelper(runner) ? runner.spawn(await desktopHelper(runner), ["identity"])
+      : runner.spawn(powershellOf(runner), ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", identityScriptPath(runner.ssh!)]);
     let stderr = "";
     child.stderr.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-2000); });
     return {
@@ -60,7 +118,7 @@ export function remoteIdentityPeer(port: number, host = "127.0.0.1", relay?: Rel
 export class WindowIdentity {
   private channel?: IdentityChannel;
   private exited?: Promise<void>;
-  private pending?: { resolve(value: string | undefined): void; reject(error: Error): void };
+  private pending?: { resolve(value: IdentityResult): void; reject(error: Error): void };
 
   constructor(private readonly connect: IdentityConnector) {}
 
@@ -70,31 +128,35 @@ export class WindowIdentity {
     this.channel = channel;
     const fail = (error: Error) => { this.pending?.reject(error); this.pending = undefined; };
     this.exited = new Promise(resolve => channel.onExit(() => {
-      if (this.channel === channel) this.channel = undefined;
-      fail(new Error(`Window identity peer exited. ${channel.diagnostics()}`));
+      if (this.channel === channel) {
+        this.channel = undefined;
+        fail(new Error(`Window identity peer exited. ${channel.diagnostics()}`));
+      }
       resolve();
     }));
     createInterface({ input: channel.output }).on("line", (line) => {
+      if (this.channel !== channel) return;
       const pending = this.pending;
-      this.pending = undefined;
       if (!pending) return;
-      try {
-        const state = JSON.parse(line) as { identity?: string | null; error?: string };
-        if (state.error) pending.reject(new Error(state.error));
-        else pending.resolve(state.identity ?? undefined);
-      } catch { pending.reject(new Error("Invalid window identity response.")); }
+      try { pending.resolve(decodeIdentity(line)); }
+      catch (error) {
+        pending.reject(error instanceof SyntaxError || !(error instanceof Error) ? new Error("Invalid window identity response.") : error);
+      }
     });
   }
 
   /** Create a private lifetime marker on discovery, or check one without recreating it. Calls must be serialized. */
-  async identify(target: WindowTarget, create: boolean, signal?: AbortSignal): Promise<string | undefined> {
+  async identify(target: WindowTarget, create: boolean, signal?: AbortSignal): Promise<IdentityResult> {
     if (signal?.aborted) throw new Error("Cancelled before window identity check.");
     await this.start();
     if (signal?.aborted) throw new Error("Cancelled before window identity check.");
     if (this.pending) throw new Error("Concurrent window identity requests are not supported.");
     try {
-      return await new Promise<string | undefined>((resolve, reject) => {
-        const finish = (error?: Error, value?: string) => {
+      return await new Promise<IdentityResult>((resolve, reject) => {
+        let finished = false;
+        const finish = (error?: Error, value?: IdentityResult) => {
+          if (finished) return;
+          finished = true;
           clearTimeout(timer);
           signal?.removeEventListener("abort", abort);
           this.pending = undefined;

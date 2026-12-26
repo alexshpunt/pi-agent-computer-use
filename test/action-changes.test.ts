@@ -10,7 +10,7 @@ const address = requireComputerAddress;
 
 // LPT-914: every action reports what changed in the window, like Playwright MCP's incremental snapshots.
 // LPT-915: and how the window's pixels changed, with before/after crops of the changed area.
-async function fixture() {
+async function fixture(timeoutWalk = false) {
   let count = 0, serial = 0;
   const dots: { x: number; y: number }[] = [];
   // The window paints one bar per count under the button and a dot wherever a pixel click lands on the canvas.
@@ -33,7 +33,8 @@ async function fixture() {
         const pixels = input.include_screenshot !== false;
         return { content: pixels ? [await frame()] : [], structuredContent: { pid: 42, window_id: 91, snapshot_id: `s${serial}`, window_bounds: { x: 80, y: 90, width: 500, height: 320 },
           ...(pixels ? { capture_id: `c${serial}`, screenshot_width: 500, screenshot_height: 320 } : {}),
-          elements_complete: true, elements: [element(0, "Button", `Count ${count}`), element(1, "Text", "Status")] } };
+          ...(timeoutWalk ? { elements_complete: false, truncated: true, truncation_reason: "timeout", elements: [] }
+            : { elements_complete: true, elements: [element(0, "Button", `Count ${count}`), element(1, "Text", "Status")] }) } };
       }
       // Clicking the button counts; clicking the status label does nothing; a pixel click paints a dot there.
       if (name === "click") {
@@ -56,8 +57,30 @@ async function fixture() {
   const walks = () => vi.mocked(driver.call).mock.calls.filter(([name]) => name === "get_window_state").length;
   // The app paints by itself, as an animation or another person would.
   const paint = (x: number, y: number) => { dots.push({ x, y }); };
-  return { resources, window, read, walks, paint };
+  return { resources, window, read, walks, paint, driver };
 }
+
+test("an empty timeout shortens automatic walks only, preserving pixel changes and unknown UI", async () => {
+  const f = await fixture(true), { observation, view } = await f.read(["full"]);
+  expect(presentComputerResult(view)).toContain("reason=timeout");
+  const result = await f.resources.perform(observation, cwd, JSON.stringify({ action: "click", x: 300, y: 200 }));
+  expect(presentComputerResult(result)).toMatch(/Pixels changed[\s\S]*UI comparison unknown: .*timed out/);
+  await f.read();
+  const budgets = vi.mocked(f.driver.call).mock.calls.filter(([name]) => name === "get_window_state").map(([, args]) => args.timeout_ms);
+  expect(budgets.length).toBeGreaterThan(2);
+  expect(budgets[0]).toBe(5000);
+  expect(budgets.slice(1, -1).every(ms => ms === 500)).toBe(true);
+  expect(budgets.at(-1)).toBe(5000);
+});
+
+test("empty keyboard comparisons keep the timeout warning alongside cross-window evidence", async () => {
+  const f = await fixture(true), { observation } = await f.read(["full"]);
+  const result = await f.resources.perform(observation, cwd, JSON.stringify({ action: "click", x: 300, y: 60 }));
+  result.details.window_changes = { effect: "unknown", appeared: [], disappeared: [] };
+  const text = presentComputerResult(result);
+  expect(text).toContain("UI comparison unknown");
+  expect(text).not.toMatch(/Nothing changed|No change detected in the original/);
+});
 const images = (result: ComputerResult) => result.content.filter((block): block is Extract<Content, { type: "image" }> => block.type === "image");
 
 test("an action on an observation with pixels reports the changed area with before and after crops", async () => {

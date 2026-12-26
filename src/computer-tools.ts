@@ -572,6 +572,21 @@ export function registerComputerTools(pi: ExtensionAPI, resources: ComputerResou
     },
   });
   pi.registerTool({
+    exposure: "deferred", namespace, name: "computer_tray", label: "Computer tray",
+    description: "List visible Windows 11 notification area buttons or invoke one by its latest tray ref (local YOLO only). Invoke Show Hidden Icons, then list again for overflow. Search windows after opening an icon; never send keys to an unverified target.",
+    parameters: Type.Object({ action: StringEnum(["list", "invoke"] as const),
+      ref: Type.Optional(Type.String({ minLength: 1, description: "Required for invoke only. Single-use ref from the latest list." })) }, { additionalProperties: false }),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    outputSchema: Type.Object({ status: Type.String(), text: Type.String(), items: Type.Optional(Type.Array(Type.Object({ ref: Type.String(), surface: Type.String(), name: Type.String() }))) }),
+    async execute(_id, params, signal, _update, ctx) {
+      const result = (params.action === "invoke") !== (params.ref !== undefined)
+        ? { status: "refused", text: "Provide a tray ref for invoke only." }
+        : await resources.tray(ctx.cwd, params.ref, signal);
+      return { content: [{ type: "text" as const, text: result.text }], details: result, structuredContent: result,
+        ...(["refused", "unknown"].includes(result.status) ? { isError: true } : {}) };
+    },
+  });
+  pi.registerTool({
     ...common, name: "computer_open", label: "Computer open",
     description: "Use computer_open to start an app, a Playwright browser, a Windows Sandbox or an isolated session on a machine, or to attach Playwright to a running browser window.",
     parameters: fillToolNames(openParameters, names),
