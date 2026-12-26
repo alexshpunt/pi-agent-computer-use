@@ -4,7 +4,7 @@
 
 ### Added
 
-- The desktop shows what an agent does: the labelled cursor moves to the element it clicks, types into, selects, scrolls or keys, on app windows and on browser pages the agent drives; a box and a label with the agent's name mark the element, reads frame the window or display, looks and waits get a dashed box with `Verified` or `Not met`, and refused steps are red with the reason. The cursor disappears 3 seconds after the last action. The desktop activity list shows the last five steps of each agent. See [Marks on the desktop](docs/native-observability.md#marks-on-the-desktop).
+- The desktop shows what an agent does: the labelled cursor moves to the element it clicks, types into, selects, scrolls or keys, on app windows and on browser pages the agent drives; a box and a label with the agent's name mark the element, reads frame the window or display, looks and waits get a dashed box with `Verified` or `Not met`, and refused steps are red with the reason. The cursor disappears 3 seconds after the last action. The desktop activity list shows the last five steps of each agent. **Agent window outlines** is now on by default. See [Marks on the desktop](docs/native-observability.md#marks-on-the-desktop).
 
 ### Changed
 
