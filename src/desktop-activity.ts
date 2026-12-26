@@ -299,7 +299,7 @@ export class DesktopActivity {
   mark(mark: DesktopMark): { end(result: MarkResult, finalLabel?: string): void } | undefined {
     const scope = markScope.getStore(), state = this.state, visuals = this.settings.current();
     if (!state || scope?.state !== state || state.phase !== "active" || scope.generation !== state.generation ||
-        this.humanStop?.stopped || visuals.preset === "off" || !visuals.activity_cursors) return;
+        this.humanStop?.stopped || visuals.preset === "off" || !(visuals.activity_cursors || visuals.activity_outlines || visuals.activity_panel)) return;
     const id = ++this.next, { generation } = scope;
     void this.send(state, { operation: "mark_start", generation, id,
       mark: mark.window ? { ...mark, window: nativeWindow(mark.window) } : mark }, ACTION_MS);
