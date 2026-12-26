@@ -24,13 +24,43 @@ The panel controls screenshot size, scale, hints and guides for future captures.
 
 ## What a cue means
 
+### Marks on the desktop
+
+With the pinned Windows driver, the desktop shows what the agent does. Each mark uses the agent's color and each label starts with the agent name.
+
+| The agent does this | Cursor | Mark | Label, for example |
+| --- | --- | --- | --- |
+| Clicks an element | Moves to its center | Solid box, one ripple | `Click "Save"` |
+| Clicks a point | Moves to the point | One ripple | `Click` |
+| Types, selects, scrolls or presses a key | Moves to the control, if it is known | Solid box | `Type "report"`, `Press Ctrl+S` |
+| Acts on a browser page it drives | As in an app | As in an app | As in an app |
+| Reads a window or a display | Does not move | Frame | `Reads Notepad`, `Reads display 1` |
+| Examines an element | Does not move | Frame and dashed box | `Looks at "Total"` |
+| Waits for a condition | Does not move | Frame and dashed box | `Waits: "Saved" is visible`, then `Verified` or `Not met` |
+
+A solid box means that the agent acts. A dashed box means that it looks. A refused action shows a red box and the reason, an unknown result a gray box. Neither moves the cursor.
+
+A mark stays while its call runs and for at least 1.2 s. A new mark shows at once; up to three earlier actions stay as faded boxes until their time ends. The cursor disappears 3 s after the last action and does not come back for a read.
+
+A mark follows its window. It disappears when the window closes, or moves so that the driver cannot confirm the element's position. For a minimized window only a label at the bottom of the screen shows. If another window covers the target, the marks show faded on top and the label names that window. For a browser page the position comes from the page; if it is not certain, for example with an emulated viewport or an element that the action first scrolls into view, only the frame and the label show. A browser action waits at most 250 ms for that position.
+
+The text of a password is never sent: the label says `Types a password`, and a key in a password field shows `Press a key`. **Settings > typed text** off replaces typed text with `Types text`. Element names and steps stay in driver memory and are not written to its snapshot files.
+
+**Labelled agent cursors** controls the cursor, and **Agent window outlines** (on by default) controls the frames. With both off, no marks show. The preset `off` also stops them. Input never waits for a mark.
+
+The activity list shows the last five steps of each agent with their results. Click the agent's row to open or close them. The list has no keyboard shortcut, because the HUD never takes focus.
+
+Sessions that still run an older driver keep their old cues until they restart.
+
 ### Persistent desktop cursor
 
 On the interactive Windows desktop, a driver advertising `agent_desktop_activity.status_update` gives one desktop renderer ownership of the agent's cursor. **Labelled agent cursors** is on by default for this driver. Turning it off hides the cursor without revealing another one. Drivers without this capability keep their existing transient cursor and opt-in HUD point.
 
-The first eligible native desktop operation starts activity without `computer_session begin`. An explicit begin can supply or update the intent. The cursor carries the Pi session's name, or the project folder's name while the session has none. Before the first confirmed pointer action, it follows the centre of the last window the agent opened or read live. If that window is minimized, closed or otherwise no longer valid, the cursor keeps its last verified point within the available work area. A delivered click, drag or coordinate scroll moves it to the exact confirmed native point while that display is available. The cursor stays above ordinary and topmost application windows without taking focus. It does not appear on the UAC or lock-screen desktop. Refused or unknown input leaves it in place. A native input timeline counts as activity without setting a resting point. Browser-page actions, guest-desktop actions and cached observations do not keep it alive.
+The first eligible native desktop operation starts activity without `computer_session begin`. An explicit begin can supply or update the intent. The cursor carries the Pi session's name, or the project folder's name while the session has none. It stays above ordinary and topmost application windows without taking focus, and does not appear on the UAC or lock-screen desktop. Refused or unknown input does not move it.
 
-Thirty seconds after the last eligible activity, the cursor, card, preview and list row disappear at once; there is no fade or inactive stage. A native action still running keeps the agent visible however long it takes, and its result starts a new 30 seconds. A model turn longer than that between actions hides the cursor until the next action. A fresh UI-only Read can bring back the same cursor at the observed window's current centre without restoring the expired thumbnail. `computer_session end` or closing Pi removes the cursor and card without waiting for expiry. The driver's routine idle cleanup does not reset their position, state or thumbnail.
+A driver without marks places the cursor differently. Before the first confirmed pointer action it follows the centre of the last window the agent opened or read live, and keeps its last verified point if that window goes away. A delivered click, drag or coordinate scroll moves it to the confirmed native point. Browser-page actions, guest-desktop actions and cached observations do not keep it alive.
+
+Thirty seconds after the last eligible activity, the cursor, card, preview and list row disappear at once; there is no fade or inactive stage. A native action still running keeps the agent visible however long it takes, and its result starts a new 30 seconds. `computer_session end` or closing Pi removes the cursor and card without waiting for expiry. The driver's routine idle cleanup does not reset their position, state or thumbnail.
 
 If the driver process exits while Pi stays open, the next eligible native operation starts a fresh cursor with the same agent name and color. It uses the newly observed window or confirmed pointer position. The new card starts collapsed and has no saved thumbnail.
 

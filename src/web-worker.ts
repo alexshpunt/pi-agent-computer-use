@@ -9,13 +9,13 @@ import { promisify } from "node:util";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { chromium, firefox, type Browser, type BrowserContext, type Dialog, type Download, type FrameLocator, type Locator, type Page } from "playwright-core";
+import { chromium, firefox, type Browser, type BrowserContext, type Dialog, type Download, type ElementHandle, type FrameLocator, type Locator, type Page } from "playwright-core";
 import { ATTACH_APPROVAL_MS, parseBrowserCommandLine } from "./browser-command-line.ts";
 import { AgentProfileInUseError, lockAgentProfile } from "./agent-profile-lock.ts";
-import type { WebAction, WebDownload, WebEvaluation, WebLaunchOptions, WebLogEntry, WebSnapshotOptions, WebTab, WebTarget, WebTimelineEvent } from "./web-browser.ts";
+import type { PageAct, WebDownload, WebEvaluation, WebLaunchOptions, WebLogEntry, WebSnapshotOptions, WebTab, WebTarget, WebTimelineEvent } from "./web-browser.ts";
 import type { ConditionResult, UiCondition } from "./ui-conditions.ts";
 import { ariaTreeFromYaml, matchesAriaTemplate } from "./aria-match.ts";
-import { elementRect, framePoint, matchesViewport, pageImageSize, type CssBox, type Derive, type PageFrame, type PageGeometry } from "./web-geometry.ts";
+import { elementRect, framePoint, inView, matchesViewport, pageImageSize, physicalBox, type CssBox, type Derive, type PageFrame, type PageGeometry, type PageMark } from "./web-geometry.ts";
 
 interface Tab { id: string; page: Page; frameRevision: number; title: string; load: WebTab["load"]; opener?: string; dialog?: Dialog; onDialog: Set<() => void> }
 interface DownloadRecord { info: WebDownload; download: Download; done: Promise<void> }
@@ -576,7 +576,51 @@ function snapshotAfterAction(evaluation?: WebEvaluation) {
   return snapshot({}, evaluation).catch(throwPageActionUncertain);
 }
 
-async function act(action: WebAction & { frameId?: string }) {
+/** The longest a page action waits for the position of its mark. */
+const PAGE_MARK_MS = 250;
+
+/**
+ * Where an action shows and what it acts on, for the mark on the desktop. `focus` is a key press without a target.
+ * Best effort: a page that does not answer in time gives no mark.
+ */
+async function pageMark(page: Page, target: Locator | "focus" | undefined, point?: { x: number; y: number }): Promise<PageMark | undefined> {
+  const read = async (): Promise<PageMark | undefined> => {
+    // Positions are certain only when the viewport is the window's page area; an emulated one is not.
+    const placed = !page.viewportSize();
+    const view = await page.evaluate(() => ({ dpr: devicePixelRatio, zoom: visualViewport?.scale ?? 1,
+      left: visualViewport?.offsetLeft ?? 0, top: visualViewport?.offsetTop ?? 0, width: innerWidth, height: innerHeight }));
+    if (point) return placed ? { point: physicalBox({ ...point, width: 0, height: 0 }, view) } : undefined;
+    const element: ElementHandle<Node> | null | undefined = target === "focus"
+      ? (await page.evaluateHandle(() => {
+        let focused = document.activeElement;
+        while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
+        return focused;
+      })).asElement()
+      : await target?.elementHandle({ timeout: 200 });
+    if (!element) return;
+    try {
+      const seen = await element.evaluate(node => {
+        const el = node as HTMLInputElement;
+        // The focused field inside a frame cannot be read from here, so its keys are hidden like a password's.
+        const password = el.type === "password" || el.tagName === "IFRAME" || el.tagName === "FRAME";
+        const whole = el === document.body || el === document.documentElement;
+        const button = el.type === "button" || el.type === "submit";
+        const name = password || whole ? "" : el.getAttribute("aria-label") || el.labels?.[0]?.innerText ||
+          (button ? el.value : "") || el.getAttribute("placeholder") || el.innerText || "";
+        return { password, whole, name: name.trim().slice(0, 80) };
+      });
+      const box = placed && !seen.whole ? await element.boundingBox() : null;
+      return { ...(box && inView(box, view) ? { rect: physicalBox(box, view) } : {}),
+        ...(seen.name ? { name: seen.name } : {}), ...(seen.password ? { password: true } : {}) };
+    } finally { await element.dispose(); }
+  };
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), PAGE_MARK_MS); });
+  try { return await Promise.race([read().catch(() => undefined), late]); }
+  finally { clearTimeout(timer); }
+}
+
+async function act(action: PageAct) {
   if (action.frameId !== undefined) return clickPageFrame(action);
   // Arbitrary page code and other input can change what a previous image shows.
   if (action.action !== "wait" && action.action !== "wait_load" && action.action !== "wait_download") pageFrame = undefined;
@@ -693,11 +737,13 @@ async function act(action: WebAction & { frameId?: string }) {
       }
     }
   };
+  const marked = action.locate && ["click", "hover", "fill", "type", "press", "check", "uncheck", "select", "focus", "scroll", "upload"].includes(action.action)
+    ? await pageMark(page, target || (action.action === "press" ? "focus" : undefined)) : undefined;
   const operation = untilDialog(tab, run());
   // Playwright may fail after dispatch, for example on a later timeline event or a failed check postcondition.
   const completion = await (action.action === "wait" || action.action === "wait_load" ? operation : operation.catch(throwPageActionUncertain));
   if (completion === "dialog") note(`${tab.id}: ${action.action} is waiting for the dialog; it may finish after the dialog is handled`);
-  return snapshotAfterAction();
+  return { ...await snapshotAfterAction(), ...(marked ? { mark: marked } : {}) };
 }
 
 /** Sample conditions once in the active tab. Reads only: no input, no waiting for actionability. */
@@ -826,7 +872,7 @@ async function capturePageFrame() {
 }
 
 /** Check the exact capture immediately before any mouse or keyboard input, on the browser worker. */
-async function clickPageFrame(action: WebAction & { frameId?: string }) {
+async function clickPageFrame(action: PageAct) {
   const frame = pageFrame, tab = active;
   const stale = () => Error('This page-image frame is no longer current for this browser tab. Read the window with page-image again. Nothing was sent.');
   if (!frame || frame.frame.id !== action.frameId || !tab || frame.tab !== tab) throw stale();
@@ -842,11 +888,12 @@ async function clickPageFrame(action: WebAction & { frameId?: string }) {
     throw stale();
   }
   pageFrame = undefined;
+  const marked = action.locate ? await pageMark(page, undefined, point) : undefined;
   try {
     const events = action.events!.map(event => event === move ? { ...event, ...point } : event);
     if (await untilDialog(tab, play(page, events, 5000)) === "dialog")
       note(`${tab.id}: click is waiting for the dialog; it may finish after the dialog is handled`);
-    return await snapshot({});
+    return { ...await snapshot({}), ...(marked ? { mark: marked } : {}) };
   } catch (error) {
     throwPageActionUncertain(error);
   }

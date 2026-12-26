@@ -111,7 +111,7 @@ test("the panel changes the real settings and respects mode safety", async () =>
   key("\u001b[B"); key("\r"); await settled(); expect(visuals.current().preset).toBe("off"); expect(entries).toContainEqual(expect.objectContaining({ preset: "off" }));
   for (let i = 0; i < 8; i++) key("\u001b[B");
   key("\r"); await settled(); expect(visuals.current().activity_panel).toBe(true);
-  key("\u001b[B"); key("\r"); await settled(); expect(visuals.current().activity_outlines).toBe(true);
+  key("\u001b[B"); key("\r"); await settled(); expect(visuals.current().activity_outlines).toBe(false);
   key("\u001b[B"); key("\r"); await settled(); expect(visuals.current().activity_cursors).toBe(false);
   for (let i = 0; i < 3; i++) key("\u001b[B");
   key("\r"); await settled(); expect(images.settings()).toEqual(original);

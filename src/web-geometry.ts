@@ -33,6 +33,22 @@ export function framePoint({ x, y }: { x: number; y: number }, image: ImageSize,
   return { x: x / image.width * viewport.innerWidth, y: y / image.height * viewport.innerHeight };
 }
 
+/** The page's scale and visual viewport: `dpr` holds the display scale and the browser zoom. */
+export interface PageScale { dpr: number; zoom: number; left: number; top: number }
+/** Whether a box is wholly visible. An action scrolls any other element first, so its position is not certain before. */
+export function inView({ x, y, width, height }: CssBox, view: { width: number; height: number }): boolean {
+  return x >= -1 && y >= -1 && x + width <= view.width + 1 && y + height <= view.height + 1;
+}
+/** Where an action shows in the page area, in physical pixels from its top-left. */
+export interface PageMark { rect?: { x: number; y: number; width: number; height: number }; point?: { x: number; y: number }; name?: string; password?: boolean }
+
+/** A CSS box or point of the layout viewport in physical pixels of the page area, with pinch zoom applied. */
+export function physicalBox(box: CssBox, { dpr, zoom, left, top }: PageScale): NonNullable<PageMark["rect"]> {
+  const scale = dpr * zoom;
+  return { x: Math.round((box.x - left) * scale), y: Math.round((box.y - top) * scale),
+    width: Math.max(1, Math.round(box.width * scale)), height: Math.max(1, Math.round(box.height * scale)) };
+}
+
 /** A rectangle of the plain screenshot in its own (device) pixels. */
 export interface PixelRect { left: number; top: number; width: number; height: number }
 

@@ -2,9 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- The desktop shows what an agent does: the labelled cursor moves to the element it clicks, types into, selects, scrolls or keys, on app windows and on browser pages the agent drives; a box and a label with the agent's name mark the element, reads frame the window or display, looks and waits get a dashed box with `Verified` or `Not met`, and refused steps are red with the reason. The cursor disappears 3 seconds after the last action. The desktop activity list shows the last five steps of each agent. **Agent window outlines** is now on by default. See [Marks on the desktop](docs/native-observability.md#marks-on-the-desktop).
+
 ### Changed
 
-- The bundled Windows runtime is [Cua Driver 0.73.6](https://github.com/alexshpunt/cua/releases/tag/pi-runtime-0.73.6-a0704837). It accepts browser CDP frames within the configured message budget, includes guide text in structured results, and stops a private worker by its shutdown deadline even if the request is dropped.
+- The bundled Windows runtime is [Cua Driver 0.73.6](https://github.com/alexshpunt/cua/releases/tag/pi-runtime-0.73.6-73bdee92). It draws the marks above, accepts browser CDP frames within the configured message budget, includes guide text in structured results, and stops a private worker by its shutdown deadline even if the request is dropped.
 
 ## 0.2.6 — 2026-12-07
 

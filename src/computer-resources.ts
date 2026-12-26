@@ -18,10 +18,12 @@ import { validateWebAction, validateWebLaunch, type WebAction } from "./web-brow
 import { compareCaptures, diffDom, diffIsEmpty, diffUi, type Capture, type StateDiff } from "./successor.ts";
 import { changeCrops, changeOverview, decodeFrame, diffFrames, MOST_CHANGED, type DiffContext } from "./pixel-diff.ts";
 import type { WindowFrame } from "./session.ts";
+import type { InputCommand } from "./complete-input.ts";
 import { webContentTop, type UiCaptureOptions, type UiElement, type UiResource } from "./ui-resources.ts";
 import { displayMode } from "./display-mode.ts";
 import { isSemanticAction } from "./semantic-actions.ts";
 import type { ActivityKind, DesktopAction, DesktopActivityStatus } from "./desktop-activity.ts";
+import { elementName, looksLabel, readsDisplayLabel, readsLabel, type DesktopMark } from "./desktop-marks.ts";
 import { inheritPreview, lastImage, previewSource } from "./desktop-activity-preview.ts";
 import { accessibleName, ariaRole, checkedState, isVisible, nativeAriaSnapshot, nativeSelector, queryNative, suggestLocator, uniqueNativeLocator, type ParsedSelector } from "./native-locator.ts";
 
@@ -809,8 +811,47 @@ export class ComputerResources {
         address.kind === "machine" && address.part === "displays" && !views?.length);
     if (displayRead && (address.kind === "display" || address.kind === "machine"))
       await this.machineSession(cwd, address.kind === "display" ? address.machine : address.ref, signal);
-    return this.activity(address, this.place(address), "read", signal, () => this.look(address, cwd, views, view, signal), route, true,
-      { eligible: windowRead || displayRead, connect: displayRead, anchor: windowRead });
+    // With marks on the desktop, the user also sees which element or page the agent examines.
+    const place = this.place(address);
+    const examines = !!(place && this.openHost(place.machine)?.desktopActivity?.marks) && (view.kind === "element" || view.kind === "dom");
+    return this.activity(address, this.place(address), "read", signal,
+      () => this.shownLook(address, view, () => this.look(address, cwd, views, view, signal)), route, true,
+      { eligible: windowRead || displayRead || examines, connect: displayRead, anchor: windowRead });
+  }
+
+  /** Run a look while its mark shows on the desktop; without marks it only runs. */
+  private async shownLook<T extends ComputerResult | undefined>(address: ComputerAddress, view: ReturnType<typeof parseComputerViews>, run: () => Promise<T>): Promise<T> {
+    const place = this.place(address);
+    const session = place && this.openHost(place.machine);
+    const activity = session?.desktopActivity;
+    const mark = activity?.marks ? this.lookMark(session!, address, view) : undefined;
+    const shown = mark && activity!.mark(mark);
+    if (!shown) return run();
+    try {
+      const result = await run();
+      const status = result?.details.status;
+      shown.end(status === "refused" || status === "unknown" ? status : "seen");
+      return result;
+    } catch (error) {
+      shown.end(error instanceof ComputerRequestError ? "refused" : "unknown");
+      throw error;
+    }
+  }
+
+  private lookMark(session: NonNullable<ReturnType<ComputerResources["openHost"]>>, address: ComputerAddress,
+    view: ReturnType<typeof parseComputerViews>): DesktopMark | undefined {
+    if (address.kind === "display") {
+      const shown = session.desktopDisplayMark(address.ref);
+      return shown && { kind: "look", label: readsDisplayLabel(shown.number), display: shown.display };
+    }
+    const ref = address.kind === "window" || address.kind === "viewport" ? address.ref
+      : address.kind === "observation" ? this.snapshots.get(address.ref)?.target.window_ref : undefined;
+    const element = view.kind === "element";
+    const shown = ref === undefined ? undefined : session.desktopLookMark(ref, element ? view.hint : undefined);
+    if (!shown) return;
+    const { app, element: examined, ...mark } = shown;
+    return { kind: "look", ...mark,
+      label: element ? looksLabel(elementName(examined)) : readsLabel(app ?? this.titles.get(ref!)) };
   }
   /** Capture frames of a window or display over time for computer_record; the sequence address then takes frame Reads. */
   sequence(address: ComputerAddress, cwd: string, views: readonly string[], signal?: AbortSignal): Promise<ComputerResult | undefined> {
@@ -1726,7 +1767,7 @@ export class ComputerResources {
    * until the timeout. Several matches refuse at once with each match's locator, like Playwright's strict mode.
    */
   private async resolveNative(window: string, session: ComputerSession, selector: ParsedSelector, options: { timeout_ms: number; enabled: boolean; stable: boolean; visible?: boolean; describe: string; pixels?: boolean }, signal?: AbortSignal):
-    Promise<{ element: UiElement; observation: ComputerResult } | { refused: string; observation?: ComputerResult }> {
+    Promise<{ element: UiElement; observation: ComputerResult } | { refused: string; observation?: ComputerResult; reason?: string; element?: UiElement }> {
     const deadline = performance.now() + options.timeout_ms;
     let previous: UiElement | undefined, reason = "";
     for (let attempt = 0; ; attempt++) {
@@ -1740,7 +1781,7 @@ export class ComputerResources {
       catch (error) { return { refused: error instanceof Error ? error.message : String(error), observation: fresh }; }
       if (found.length > 1) {
         const listed = found.slice(0, 8).map(item => `  ${item.hint} ${ariaRole(item)} ${JSON.stringify(accessibleName(item))} → ${suggestLocator(item)}`).join("\n");
-        return { refused: `Strict mode: ${options.describe} matches ${found.length} elements; nothing was sent. Narrow it, for example with exact, filter or nth:\n${listed}${found.length > 8 ? `\n  …and ${found.length - 8} more` : ""}`, observation: fresh };
+        return { refused: `Strict mode: ${options.describe} matches ${found.length} elements; nothing was sent. Narrow it, for example with exact, filter or nth:\n${listed}${found.length > 8 ? `\n  …and ${found.length - 8} more` : ""}`, observation: fresh, reason: `matches ${found.length} elements` };
       }
       const element = found[0];
       if (!element) reason = ui.complete === true && !ui.truncated ? "no element matches it" : "no element matches it in the walked part of the window (the UI walk was incomplete)";
@@ -1751,7 +1792,7 @@ export class ComputerResources {
       else reason = "the element is still moving";
       previous = element && accessibleName(element) === accessibleName(previous ?? element) ? element : undefined;
       const left = deadline - performance.now();
-      if (left <= 0) return { refused: `Timed out after ${options.timeout_ms} ms waiting for ${options.describe}: ${reason}. Nothing was sent.`, observation: fresh };
+      if (left <= 0) return { refused: `Timed out after ${options.timeout_ms} ms waiting for ${options.describe}: ${reason}. Nothing was sent.`, observation: fresh, reason, element };
       await new Promise(resolve => setTimeout(resolve, Math.min(left, [0, 20, 50, 100, 100, 250][attempt] ?? 500)));
     }
   }
@@ -1775,13 +1816,22 @@ export class ComputerResources {
     // With a successor, the resolving walks also capture pixels: the last one is the pixel baseline of the action.
     const resolved = await this.resolveNative(window, session, selector, { timeout_ms: (timeout as number | undefined) ?? 5_000, enabled: action !== "hover", stable: pointer, visible: pointer, describe, pixels: follow?.successor }, signal);
     const mode = this.getMode();
-    if ("refused" in resolved) return { content: [{ type: "text", text: resolved.refused }], details: { status: "refused", mode, window_ref: window }, isError: true };
+    const refusedStep = (observation: ComputerResult | undefined, element: UiElement | undefined, reason: string) =>
+      session.refusedStep(window, observation?.details.observation_id as string | undefined,
+        { action: action === "check" || action === "uncheck" ? "click" : action, ...(element ? { element_token: element.element_token } : {}) } as InputCommand, reason);
+    if ("refused" in resolved) {
+      if (resolved.reason) refusedStep(resolved.observation, resolved.element, resolved.reason.split(" (")[0]!);
+      return { content: [{ type: "text", text: resolved.refused }], details: { status: "refused", mode, window_ref: window }, isError: true };
+    }
     const { element, observation } = resolved;
     const named = `${ariaRole(element)} ${JSON.stringify(accessibleName(element))} (${suggestLocator(element)})`;
     const done = (status: "delivered" | "unknown", text: string): ComputerResult => ({ content: [{ type: "text", text }], details: { status, mode, window_ref: window }, ...(status === "delivered" ? {} : { isError: true }) });
     if (action === "check" || action === "uncheck") {
       const want = action === "check", state = checkedState(element);
-      if (state === null) return { content: [{ type: "text", text: `${named} reports no checked state; ${action} needs a checkbox, radio or toggle. Nothing was sent.` }], details: { status: "refused", mode, window_ref: window }, isError: true };
+      if (state === null) {
+        refusedStep(observation, element, "it has no checked state");
+        return { content: [{ type: "text", text: `${named} reports no checked state; ${action} needs a checkbox, radio or toggle. Nothing was sent.` }], details: { status: "refused", mode, window_ref: window }, isError: true };
+      }
       if (state === want) return done("delivered", `${named} is already ${want ? "checked" : "unchecked"}; nothing was sent.`);
     }
     const nativeCommand = { ...rest, action: action === "check" || action === "uncheck" ? "click" : action, element_token: element.element_token,
@@ -1800,7 +1850,7 @@ export class ComputerResources {
     // Like Playwright's check(): confirm the new state, and say so when the app did not change it.
     const after = await this.resolveNative(window, session, selector, { timeout_ms: 2_000, enabled: false, stable: false, describe }, signal)
       .catch(() => undefined);
-    const state = after && "element" in after ? checkedState(after.element) : null;
+    const state = after && !("refused" in after) ? checkedState(after.element) : null;
     if (state === (action === "check")) return finish({ ...result, content: [prefix, ...result.content, { type: "text", text: `It is now ${action}ed.` }] });
     const unknown = done("unknown", `${prefix.text} The click was delivered, but the element is ${state === null ? "no longer readable" : state === "mixed" ? "mixed" : state ? "checked" : "unchecked"} afterwards. Read the window before deciding; do not replay blindly.`);
     return finish({ ...unknown, details: { ...unknown.details, action_attempts: result.details.action_attempts } });
