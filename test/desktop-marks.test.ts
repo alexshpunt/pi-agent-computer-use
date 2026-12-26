@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { DesktopActivity, type DesktopActivityMessage } from "../src/desktop-activity.ts";
-import { inputLabel, pageLabel } from "../src/desktop-marks.ts";
+import { inputLabel, pageLabel, targetName } from "../src/desktop-marks.ts";
 import { VisualSettings } from "../src/native-visuals.ts";
 import { physicalBox } from "../src/web-geometry.ts";
 
@@ -12,6 +12,12 @@ test("a password field never shows its text or keys", () => {
   expect(pageLabel({ action: "fill", target: { css: "#p" }, text: "hunter2" }, false, { password: true }, undefined, true)).not.toContain("hunter2");
   // Without knowing the element, a browser page's typed text is not shown.
   expect(pageLabel({ action: "type", target: { css: "#p" }, text: "hunter2" }, false, undefined, undefined, true)).not.toContain("hunter2");
+});
+
+test("a wait on a locator finds its element by name, not by the role", () => {
+  expect(targetName("getByRole('button', { name: 'Save' })")).toBe("Save");
+  expect(targetName('role=button[name="Delete"]')).toBe("Delete");
+  expect(targetName("getByText('Refreshed')")).toBe("Refreshed");
 });
 
 test("page positions follow display scale, browser zoom and pinch zoom", () => {

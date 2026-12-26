@@ -118,7 +118,12 @@ export const looksLabel = (name: string | undefined) => markLabel(`Looks at${quo
 
 /** The public name of a wait target: a locator string, or the name, text or label of a JSON target. */
 export function targetName(target: unknown): string | undefined {
-  if (typeof target === "string") return /(?:name=|text=|label=)?"([^"]+)"|'([^']+)'/.exec(target)?.slice(1).find(Boolean) ?? target;
+  if (typeof target === "string") {
+    // A `name:` option wins over the first argument, which in `getByRole('button', { name: 'Save' })` is the role.
+    const quotedValue = (pattern: RegExp) => pattern.exec(target)?.slice(1).find(Boolean);
+    return quotedValue(/\bname(?::\s*|=)(?:"([^"]+)"|'([^']+)')/)
+      ?? quotedValue(/(?:getBy\w+\(\s*|text=|label=|^)(?:"([^"]+)"|'([^']+)')/) ?? target;
+  }
   if (!target || typeof target !== "object") return undefined;
   const fields = target as Record<string, unknown>;
   for (const key of ["name", "text", "label", "role", "testid"]) if (typeof fields[key] === "string") return fields[key] as string;
