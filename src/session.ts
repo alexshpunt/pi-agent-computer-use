@@ -665,6 +665,13 @@ export class ComputerSession {
     return mark && { end: (result, code) => mark.end(result, failedLabel(label, result, element, code)) };
   }
 
+  /** Show a step refused before anything was sent, on its element or else on its window. */
+  refusedStep(ref: string, observationId: string | undefined, step: InputCommand, reason: string): void {
+    const entry = this.entries.get(ref), observed = entry?.observation;
+    if (!entry || !observed || observed.id !== observationId) return;
+    this.stepMark(entry, observed, step, false)?.end("refused", reason);
+  }
+
   /** Source-associated cue only: no UI strings, guessed coordinates, capture or input. */
   private activity(entry: WindowEntry, mark: HighlightMark, signal?: AbortSignal, image?: Content,
     outcome?: "delivered" | "refused" | "unknown" | "verified", action?: string, typedText?: string): Promise<HighlightResult | undefined> {
