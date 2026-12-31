@@ -33,26 +33,16 @@ export function installTestPackage(directory: string, archive: string): void {
     "--registry=https://registry.npmjs.org/"], { stdio: "inherit" });
 }
 
-/**
- * Checks the installed package against its Pi manifest: every extension entry exists and every skill root holds
- * at least one SKILL.md. Pi loads the TypeScript entries itself; the installed-package integration test runs them.
- */
+/** Checks that every Pi extension entry of the installed package exists. The integration test runs them. */
 export function verifyInstalledPackage(directory: string, version: string): void {
   const root = path.join(directory, "node_modules", PACKAGE_NAME);
   const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as {
-    name?: string; version?: string; pi?: { extensions?: string[]; skills?: string[] };
+    name?: string; version?: string; pi?: { extensions?: string[] };
   };
   if (manifest.name !== PACKAGE_NAME || manifest.version !== version) throw new Error("Installed package identity does not match");
-  const extensions = manifest.pi?.extensions ?? [], skills = manifest.pi?.skills ?? [];
+  const extensions = manifest.pi?.extensions ?? [];
   if (!extensions.length) throw new Error("No Pi extension entries");
   for (const entry of extensions) if (!existsSync(path.resolve(root, entry))) throw new Error(`Missing Pi extension entry ${entry}`);
-  if (!skills.length) throw new Error("No Pi skill roots");
-  for (const skillRoot of skills) {
-    const directoryPath = path.resolve(root, skillRoot);
-    const found = readdirSync(directoryPath, { withFileTypes: true })
-      .filter(entry => entry.isDirectory() && existsSync(path.join(directoryPath, entry.name, "SKILL.md")));
-    if (!found.length) throw new Error(`Skill root ${skillRoot} holds no SKILL.md`);
-  }
 }
 
 /** Rejects promotion unless the tested tree became one squash commit on main. */

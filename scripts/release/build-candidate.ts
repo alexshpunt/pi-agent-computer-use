@@ -5,11 +5,10 @@ import path from "node:path";
 import { archiveName, installTestPackage, verifyInstalledPackage, type CandidateEvidence } from "./candidate.ts";
 import { CANDIDATE_DIRECTORY } from "./package.ts";
 
-/** Packs the package with npm, which runs prepack and fetches the pinned native runtime. */
+/** Packs the package with npm. The archive also holds desktop-axi, as bundleDependencies says. */
 function pack(destination: string, filename: string): Buffer {
   rmSync(destination, { recursive: true, force: true });
   mkdirSync(destination, { recursive: true });
-  // prepack logs to stdout, so the archive is found by its name rather than by parsing npm's output.
   execFileSync("npm", ["pack", "--pack-destination", destination], { stdio: "inherit" });
   return readFileSync(path.join(destination, filename));
 }
@@ -48,7 +47,7 @@ try {
   installTestPackage(installation, path.join(CANDIDATE_DIRECTORY, filename));
   verifyInstalledPackage(installation, version);
   execFileSync("npx", ["pi-test", "run", "--", "vitest", "run", "--config", "vitest.integration.config.ts",
-    "test/installed-package.integration.test.ts"], {
+    "test/commands.integration.test.ts"], {
     stdio: "inherit", env: { ...process.env, PI_COMPUTER_USE_TEST_INSTALLATION: installation },
   });
   const evidence: CandidateEvidence = {

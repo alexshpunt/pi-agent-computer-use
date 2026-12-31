@@ -1,6 +1,2 @@
 .tmp/
 node_modules/
-native-runtime/
-.pi/computer-use.json
-.pi/settings.json
-.pi/extensions/computer-use.ts
