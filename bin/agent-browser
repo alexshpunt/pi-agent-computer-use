@@ -1,0 +1,2 @@
+#!/usr/bin/env node
+import "agent-browser/bin/agent-browser.js";

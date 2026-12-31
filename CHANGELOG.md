@@ -2,13 +2,25 @@
 
 ## Unreleased
 
-### Added
-
-- The desktop shows what an agent does: the labelled cursor moves to the element it clicks, types into, selects, scrolls or keys, on app windows and on browser pages the agent drives; a box and a label with the agent's name mark the element, reads frame the window or display, looks and waits get a dashed box with `Verified` or `Not met`, and refused steps are red with the reason. The cursor disappears 3 seconds after the last action. The desktop activity list shows the last five steps of each agent. **Agent window outlines** is now on by default. See [Marks on the desktop](docs/native-observability.md#marks-on-the-desktop).
+The package now gives the agent two commands in its shell: `desktop-axi` for the windows of Windows programs, and `agent-browser` for web pages. They replace all tools of the package. A new session finds them without any setup.
 
 ### Changed
 
-- The bundled Windows runtime is [Cua Driver 0.73.6](https://github.com/alexshpunt/cua/releases/tag/pi-runtime-0.73.6-73bdee92). It draws the marks above, accepts browser CDP frames within the configured message budget, includes guide text in structured results, and stops a private worker by its shutdown deadline even if the request is dropped.
+- **Breaking:** The `computer_*` tools, the `computer:` addresses and the skill `computer-use` are gone. The agent runs `desktop-axi` and `agent-browser` instead. Change your own skills and prompts if they name the old tools.
+- **Breaking:** Web pages open in the browser of `agent-browser`, with a separate browser for each Pi session.
+- To use another Windows computer, the agent adds `--machine HOST` to `desktop-axi`. `HOST` is a name from your SSH configuration. The `machines` in `computer-use.json` have no effect now.
+- The package does not need Pi Agent IDE any more. It works with it and without it.
+- The Windows driver is not in the package. `desktop-axi` downloads it one time, on the first command.
+
+### Removed
+
+- **Breaking: Safe mode is gone.** The agent can use all windows and programs that you can use, also if you selected Safe mode before. To stop the agent on the desktop, press Escape three times.
+- **Breaking:** The commands `/computer-settings`, `/computer-mode` and `/computer-setup` are gone, and their settings have no effect.
+- Isolated sessions and the Windows Sandbox. The agent can start a sandbox with the `wsb` command of Windows 11.
+- Timed input, timed key holds and pen pressure. The agent can write a script for them.
+- The bridge to the built-in browser of VS Code, and the `regions` view.
+
+The old version kept files in `%LOCALAPPDATA%\Programs\PiComputerUse`, and in the folders `mxc`, `sandboxes` and `sessions` of `%LOCALAPPDATA%\PiComputerUse`. You can delete them. `desktop-axi` still uses the folder `native-runtimes` there.
 
 ## 0.2.6 — 2026-12-07
 
