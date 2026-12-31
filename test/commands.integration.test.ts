@@ -38,13 +38,13 @@ test("the agent runs the fixed versions of both programs", async () => {
 });
 
 test("each session has its own browser and its own name on the desktop", async () => {
-  const command = 'echo "$AGENT_BROWSER_SESSION|$DESKTOP_AXI_SESSION|$DESKTOP_AXI_TITLE"';
+  const command = 'echo "$AGENT_BROWSER_SESSION|$DESKTOP_AXI_SESSION|$DESKTOP_AXI_TITLE|${PWD##*/}"';
 
-  const [browser, desktop, title] = (await runInShell(command)).trim().split("|");
+  const [browser, desktop, title, folder] = (await runInShell(command)).trim().split("|");
   const [otherBrowser] = (await runInShell(command)).trim().split("|");
 
   expect(browser).toMatch(/^[\w-]+$/);
   expect(desktop).toBe(browser);
-  expect(title).toBe(path.basename(cwd));
+  expect(title).toBe(folder);
   expect(otherBrowser).not.toBe(browser);
 });

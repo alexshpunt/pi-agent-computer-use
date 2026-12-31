@@ -63,7 +63,7 @@ jobs:
         run: npm test
 
       - name: Integration tests
-        # Fake MCP drivers stand in for Windows; no desktop or native runtime is used.
+        # They run the commands in a real Pi, without a desktop or a browser.
         run: npm run test:integration
 
       - name: Build and install reproducible release candidate

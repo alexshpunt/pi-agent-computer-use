@@ -28,10 +28,10 @@ A branch named exactly `release/X.Y.Z` is the freeze marker. While it exists, th
 
 CI on the release PR runs the normal checks, then `scripts/release/build-candidate.ts`:
 
-1. Packs the package twice with `npm pack` (prepack fetches and hash-checks the pinned native runtime) and fails if the archives differ.
+1. Packs the package twice with `npm pack` and fails if the archives differ.
 2. Installs the archive the way `pi install` does: `npm install <archive> --prefix <root> --legacy-peer-deps`.
-3. Checks the installed manifest: every `pi.extensions` entry exists and every `pi.skills` root holds a skill.
-4. Runs `test/installed-package.integration.test.ts` against that install in real Pi, standalone and with the installed Pi Agent IDE.
+3. Checks the installed manifest: every `pi.extensions` entry exists.
+4. Runs `test/commands.integration.test.ts` against that install in real Pi.
 5. Records the PR, head, tested base, tree, run and archive hashes in `candidate.json` and keeps both files as the `release-candidate` artifact.
 
 To rehearse packing and installation locally, run `node scripts/release/build-candidate.ts --local`. A local candidate is never published.
