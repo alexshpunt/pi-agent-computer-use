@@ -4,10 +4,15 @@
 
 The package now gives the agent two commands in its shell: `desktop-axi` for the windows of Windows programs, and `agent-browser` for web pages. They replace all tools of the package. A new session finds them without any setup.
 
+### Added
+
+- `desktop-axi tray NAME` presses the icon of a program at the clock, also a hidden one. So the agent reaches programs that have no window.
+
 ### Changed
 
 - **Breaking:** The `computer_*` tools, the `computer:` addresses and the skill `computer-use` are gone. The agent runs `desktop-axi` and `agent-browser` instead. Change your own skills and prompts if they name the old tools.
 - **Breaking:** Web pages open in the browser of `agent-browser`, with a separate browser for each Pi session.
+- Timed input and the pen are commands now: `desktop-axi play` presses and holds keys and mouse buttons at exact times, and `desktop-axi pen` draws with pressure and tilt.
 - To use another Windows computer, the agent adds `--machine HOST` to `desktop-axi`. `HOST` is a name from your SSH configuration. The `machines` in `computer-use.json` have no effect now.
 - The package does not need Pi Agent IDE any more. It works with it and without it.
 - The Windows driver is not in the package. `desktop-axi` downloads it one time, on the first command.
@@ -17,8 +22,17 @@ The package now gives the agent two commands in its shell: `desktop-axi` for the
 - **Breaking: Safe mode is gone.** The agent can use all windows and programs that you can use, also if you selected Safe mode before. To stop the agent on the desktop, press Escape three times.
 - **Breaking:** The commands `/computer-settings`, `/computer-mode` and `/computer-setup` are gone, and their settings have no effect.
 - Isolated sessions and the Windows Sandbox. The agent can start a sandbox with the `wsb` command of Windows 11.
-- Timed input, timed key holds and pen pressure. The agent can write a script for them.
-- The bridge to the built-in browser of VS Code, and the `regions` view.
+- Timed input and pen strokes in web pages. `agent-browser` can hold a key or a mouse button, but not at exact times.
+- The `ocr` and `regions` views, and the transcript of recorded sound.
+- Pictures of a display that is not the main one.
+- The watch of a window in the background, with the frames of each action. `desktop-axi record` makes a film of the window instead.
+- The bridge to the built-in browser of VS Code.
+
+### Fixed
+
+- The eraser of the pen erases. Before, it drew like the other end.
+
+### Old files
 
 The old version kept files in `%LOCALAPPDATA%\Programs\PiComputerUse`, and in the folders `mxc`, `sandboxes` and `sessions` of `%LOCALAPPDATA%\PiComputerUse`. You can delete them. `desktop-axi` still uses the folder `native-runtimes` there.
 
