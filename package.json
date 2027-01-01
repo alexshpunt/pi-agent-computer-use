@@ -1,6 +1,6 @@
 {
   "name": "pi-agent-computer-use",
-  "version": "0.2.6",
+  "version": "1.0.0",
   "description": "Computer use for the Pi coding agent: the commands desktop-axi for Windows programs and agent-browser for web pages",
   "keywords": [
     "accessibility",

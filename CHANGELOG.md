@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.0.0 — 2027-01-01
+
+The package now gives the agent two commands in its shell: `desktop-axi` for the windows of Windows programs, and `agent-browser` for web pages. They replace all tools of the package. A new session finds them without any setup.
+
+### Added
+
+- `desktop-axi tray NAME` presses the icon of a program at the clock, also a hidden one. So the agent reaches programs that have no window.
+
+### Changed
+
+- **Breaking:** The `computer_*` tools, the `computer:` addresses and the skill `computer-use` are gone. The agent runs `desktop-axi` and `agent-browser` instead. Change your own skills and prompts if they name the old tools.
+- **Breaking:** Web pages open in the browser of `agent-browser`, with a separate browser for each Pi session.
+- To work in the Chrome or Edge that you have open, with your logins, the agent runs `agent-browser --auto-connect`. As before, you turn on remote debugging in the browser one time and press Allow for each connection. The Playwright Extension is not used any more.
+- For the pages inside Electron and WebView2 programs, the agent starts the program with a debugging port and runs `agent-browser --cdp PORT`, also from WSL.
+- To work in a browser or a program on another Windows computer, the agent adds `--machine HOST` to `agent-browser --auto-connect` or `agent-browser --cdp PORT`. For a separate browser there, it first starts Chrome with `desktop-axi --machine HOST open`.
+- Timed input and the pen are commands now: `desktop-axi play` presses and holds keys and mouse buttons at exact times, and `desktop-axi pen` draws with pressure and tilt.
+- To use another Windows computer, the agent adds `--machine HOST` to `desktop-axi`. `HOST` is a name from your SSH configuration. The `machines` in `computer-use.json` have no effect now.
+- The package does not need Pi Agent IDE any more. It works with it and without it.
+- The Windows driver is not in the package. `desktop-axi` downloads it one time, on the first command.
+
+### Removed
+
+- **Breaking: Safe mode is gone.** The agent can use all windows and programs that you can use, also if you selected Safe mode before. To stop the agent on the desktop, press Escape three times.
+- **Breaking:** The commands `/computer-settings`, `/computer-mode` and `/computer-setup` are gone, and their settings have no effect.
+- Isolated sessions and the Windows Sandbox. The agent can start a sandbox with the `wsb` command of Windows 11.
+- Timed input and pen strokes in web pages. `agent-browser` can hold a key or a mouse button, but not at exact times.
+- The `ocr` and `regions` views, and the transcript of recorded sound.
+- Pictures of a display that is not the main one.
+- The watch of a window in the background, with the frames of each action. `desktop-axi record` makes a film of the window instead.
+- The bridge to the built-in browser of VS Code.
+- The action that turned on the debugging port of a WebView2 program. The agent sets the variable `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` in PowerShell and starts the program there.
+- The actions for the clipboard, for files on another computer, for the resolution of the display, for the list of installed programs and for the end of a hung program. The agent uses PowerShell and `scp`.
+
+### Fixed
+
+- The eraser of the pen erases. Before, it drew like the other end.
+
+### Old files
+
+The old version kept files in `%LOCALAPPDATA%\Programs\PiComputerUse`, and in the folders `mxc`, `sandboxes` and `sessions` of `%LOCALAPPDATA%\PiComputerUse`. You can delete them. `desktop-axi` still uses the folder `native-runtimes` there.
+
 ## 0.2.6 — 2026-12-07
 
 ### Changed
