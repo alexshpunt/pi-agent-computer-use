@@ -24,7 +24,7 @@ The package puts two programs into the shell of the [Pi coding agent](https://pi
 | Command | Controls | Project |
 | --- | --- | --- |
 | `desktop-axi` | The windows of Windows programs | [desktop-axi](https://github.com/alexshpunt/desktop-axi), with a [fork of Cua Driver](https://github.com/alexshpunt/cua) |
-| `agent-browser` | Web pages, in a browser of its own | [agent-browser](https://github.com/vercel-labs/agent-browser) from Vercel |
+| `agent-browser` | Web pages, in a browser of its own or in the one that you have open | [agent-browser](https://github.com/vercel-labs/agent-browser) from Vercel |
 
 The agent runs them as ordinary commands. It reads a window or a page as text with short references, acts on a reference, and looks again:
 
@@ -42,6 +42,19 @@ filled document "Text editor" in w1 "Untitled - Notepad"
 There are no tools to load and no settings. The commands work in the Bash tool of Pi, in PowerShell and in the shell of [Pi Agent IDE](https://github.com/alexshpunt/pi-agent-ide). `desktop-axi --help` and `agent-browser --help` show all that they can do.
 
 Each Pi session has its own browser. It closes after 30 minutes without a command. Set `AGENT_BROWSER_IDLE_TIMEOUT_MS` before you start Pi for a different time.
+
+## Your own browser
+
+The agent can also work in the Chrome or Edge that you have open, with your logins. Turn this on one time:
+
+1. Open `chrome://inspect/#remote-debugging` in Chrome, or `edge://inspect/#remote-debugging` in Edge.
+2. Select "Allow remote debugging for this browser instance". The browser remembers it.
+
+Then ask the agent to use your browser. It runs `agent-browser --auto-connect`, or `agent-browser --auto-connect edge`. The browser asks you "Allow remote debugging?" for each new connection, and the agent gets access only after you press **Allow**. When the agent disconnects, your browser stays open.
+
+- This works on Windows and from WSL. On Linux and macOS it works with Chrome, but not with Edge.
+- With your permission the agent can use all tabs and all sites where you are logged in.
+- To save a file, the agent clicks the link, and the file goes to your download folder. The command `agent-browser download` works only in the browser of the agent.
 
 ## Install
 
