@@ -1,13 +1,15 @@
 {
   "compilerOptions": {
-    "target": "ES2023",
+    "target": "ES2024",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "strict": true,
+    "allowJs": true,
+    "checkJs": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "scripts/**/*.ts", "demo/**/*.ts", "test/**/*.ts", "vitest*.ts"]
+  "include": ["src/**/*.ts", "src/**/*.js", "scripts/**/*.ts", "test/**/*.ts", "vitest*.ts"]
 }

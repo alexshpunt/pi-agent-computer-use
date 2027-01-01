@@ -1,0 +1,2 @@
+#!/usr/bin/env node
+import "@alexshpunt/desktop-axi/bin/desktop-axi";

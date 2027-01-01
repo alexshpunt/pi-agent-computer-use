@@ -107,19 +107,17 @@ describe("candidate verification", () => {
     await writeFile(path.join(root, "package.json"), JSON.stringify(manifest));
     return dir;
   }
-  const manifest = { name: "pi-agent-computer-use", version: "0.2.0", pi: { extensions: ["./src/index.ts"], skills: ["./skills"] } };
+  const manifest = { name: "pi-agent-computer-use", version: "0.2.0", pi: { extensions: ["./src/index.ts"] } };
 
-  it("accepts installed Pi entries and skills", async () => {
-    const dir = await installed(manifest, ["src/index.ts", "skills/computer-use/SKILL.md"]);
+  it("accepts installed Pi entries", async () => {
+    const dir = await installed(manifest, ["src/index.ts"]);
     expect(() => verifyInstalledPackage(dir, "0.2.0")).not.toThrow();
   });
 
-  it("rejects a missing extension entry or an empty skill root", async () => {
-    const noEntry = await installed(manifest, ["skills/computer-use/SKILL.md"]);
-    const noSkill = await installed(manifest, ["src/index.ts", "skills/README.md"]);
-    const complete = await installed(manifest, ["src/index.ts", "skills/computer-use/SKILL.md"]);
+  it("rejects a missing extension entry or another version", async () => {
+    const noEntry = await installed(manifest, ["README.md"]);
+    const complete = await installed(manifest, ["src/index.ts"]);
     expect(() => verifyInstalledPackage(noEntry, "0.2.0")).toThrow("extension entry");
-    expect(() => verifyInstalledPackage(noSkill, "0.2.0")).toThrow("SKILL.md");
     expect(() => verifyInstalledPackage(complete, "0.3.0")).toThrow("identity");
   });
 });
