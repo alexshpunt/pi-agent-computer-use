@@ -4,7 +4,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const COMMANDS = fileURLToPath(new URL("../bin", import.meta.url));
 
-const GUIDE = `Two shell commands use the computer: \`desktop-axi\` controls the windows of Windows programs, and \`agent-browser\` controls web pages in a browser of its own. Before you use one for the first time, run \`desktop-axi --help\` or \`agent-browser skills get core\`. To work in the browser that the user has open, with the logins of the user, add \`--auto-connect\` to the first \`agent-browser\` command, or \`--auto-connect edge\` for Edge. For the pages inside an Electron or WebView2 program that runs with a debugging port, use \`agent-browser --cdp PORT\`. For a browser or a program on another computer with Windows, add \`--machine HOST\`, with a name from the SSH configuration, to both commands.`;
+const GUIDE = `Two shell commands use the computer: \`desktop-axi\` controls the windows of Windows programs, and \`agent-browser\` controls web pages in a browser of its own. Before you use one for the first time, run \`desktop-axi --help\` or \`agent-browser skills get core\`. To work in the browser that the user has open, with the logins of the user, add \`--auto-connect\` to the first \`agent-browser\` command, or \`--auto-connect edge\` for Edge. For the pages inside an Electron program, start it with \`desktop-axi open PROGRAM -- --remote-debugging-port=PORT\` and use \`agent-browser --cdp PORT\`. For a browser or a program on another computer with Windows, add \`--machine HOST\`, with a name from the SSH configuration, to all these commands.`;
 
 /** Gives the agent the commands `desktop-axi` and `agent-browser` in its shell. */
 export default function computerUse(pi: ExtensionAPI) {

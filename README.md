@@ -61,13 +61,12 @@ Then ask the agent to use your browser. It runs `agent-browser --auto-connect`, 
 Electron and WebView2 programs, such as Visual Studio Code, show web pages in their windows. `agent-browser` can work in these pages if the program starts with a debugging port:
 
 ```bash
-"/mnt/c/Program Files/App/App.exe" --remote-debugging-port=9223 &
+desktop-axi open 'C:\Program Files\App\App.exe' -- --remote-debugging-port=9223
 agent-browser --cdp 9223 snapshot
 ```
 
-- A WebView2 program takes the port from the variable `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, with the value `--remote-debugging-port=9223`. In WSL, add the name of the variable to `WSLENV`.
+- A WebView2 program takes the port from the variable `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, with the value `--remote-debugging-port=9223`. The agent sets it and starts the program from the shell. In WSL, it also adds the name of the variable to `WSLENV`.
 - All programs on the computer can use an open debugging port, and they get what the program can do. Close the program when the work is done.
-- `desktop-axi open` does not start a program with a debugging port. The agent starts it from the shell.
 
 ### Another computer
 
@@ -79,6 +78,13 @@ agent-browser --machine office --cdp 9223 snapshot
 ```
 
 The browser asks for the permission on the screen of that computer. Uploads work too: the file goes there first, and the copy is deleted at the end of the connection.
+
+The agent can also open a separate Chrome there, without your logins:
+
+```bash
+desktop-axi --machine office open chrome -- --remote-debugging-port=9223 '--user-data-dir=C:\Users\me\agent-chrome'
+agent-browser --machine office --cdp 9223 open example.com
+```
 
 ## Install
 

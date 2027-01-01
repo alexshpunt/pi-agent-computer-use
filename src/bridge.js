@@ -117,7 +117,7 @@ async function findPages({ machine, port = 0, target }, windows) {
   const name = `Port ${port} of ${machine ?? "Windows"}`;
   const connect = () =>
     windows.connect(port).catch(() => {
-      throw new Error(`${name} does not answer. Start the program from the shell with --remote-debugging-port=${port}, or a WebView2 program with the variable WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=${port}. WSL passes a variable to Windows only if WSLENV names it. The program must not run already.`);
+      throw new Error(`${name} does not answer. Start the program with its port: desktop-axi ${machine ? `--machine ${machine} ` : ""}open PROGRAM -- --remote-debugging-port=${port}. It must not run already. Chrome and Edge also need a --user-data-dir of their own. A WebView2 program takes the port from the variable WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=${port}: start it from the shell, in WSL with the name of the variable in WSLENV.`);
     });
   target ??= await browserTarget(await connect(), port);
   if (!target) throw new Error(`${name} answers, but it is not the debugging port of a browser or a program with web pages.`);
