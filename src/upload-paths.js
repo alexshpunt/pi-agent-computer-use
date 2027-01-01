@@ -4,7 +4,7 @@ const COMMAND = Buffer.from("DOM.setFileInputFiles");
 
 /**
  * Passes on the WebSocket messages of agent-browser. In the command that gives files to a page, it translates the paths,
- * because a browser on Windows cannot open a path of WSL.
+ * because a browser on Windows cannot open a path of WSL or of another computer.
  * @param {(path: string) => Promise<string>} translate
  */
 export function uploadPaths(translate) {
@@ -47,7 +47,8 @@ async function translateFrame(frame, translate) {
   if (!data.includes(COMMAND)) return frame;
   const message = JSON.parse(data.toString());
   if (message.method !== String(COMMAND)) return frame;
-  message.params.files = await Promise.all(message.params.files.map(translate));
+  // A path that is not of this computer can be one that the browser knows.
+  message.params.files = await Promise.all(message.params.files.map((/** @type {string} */ file) => translate(file).catch(() => file)));
 
   const text = Buffer.from(JSON.stringify(message));
   return Buffer.concat([frame.subarray(0, 1), maskedLength(text.length), mask, applyMask(text, mask)]);

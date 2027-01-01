@@ -25,8 +25,9 @@ afterEach(async () => {
 });
 
 const windows = {
-  localAppData: async () => data,
-  windowsPath: async (file: string) => `\\\\wsl${file}`,
+  readAppData: (file: string) => readFile(path.join(data, file), "utf8").catch(() => ""),
+  close: async () => {},
+  uploadPath: async (file: string) => `\\\\wsl${file}`,
   connect: (port: number) =>
     new Promise<Duplex>((done, fail) => {
       const socket = net.connect(port, "127.0.0.1", () => done(socket));
@@ -37,7 +38,10 @@ const windows = {
 /** A browser that asks its user about each connection, and answers each message with the same text. */
 async function openBrowser(folder: string) {
   const questions: { allow(): void; cancel(): void; closed: Promise<void> }[] = [];
-  const server = createServer();
+  const server = createServer((request, response) => {
+    if (request.url === "/json/version") response.end(JSON.stringify({ webSocketDebuggerUrl: `ws://${request.headers.host}${TARGET}` }));
+    else response.writeHead(404).end();
+  });
   servers.push(server);
   server.on("upgrade", (request, socket) => {
     const key = createHash("sha1").update(`${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`);
@@ -57,8 +61,9 @@ async function openBrowser(folder: string) {
     });
   });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-  await remember(folder, (server.address() as AddressInfo).port);
-  return questions;
+  const { port } = server.address() as AddressInfo;
+  await remember(folder, port);
+  return Object.assign(questions, { port });
 }
 
 async function remember(folder: string, port: number) {
@@ -99,7 +104,7 @@ async function connectTo(address: string) {
 
 test("all commands of a session share one question to the user, and closing gives the browser back", async () => {
   const questions = await openBrowser("Google/Chrome/User Data");
-  const { ended } = await openBridge(session, undefined, windows);
+  const { ended } = await openBridge(session, {}, windows);
   const answers = Promise.all([ask(), ask()]);
   await expect.poll(() => questions.length).toBe(1);
 
@@ -119,7 +124,7 @@ test("all commands of a session share one question to the user, and closing give
 
 test("a page gets files by the paths that Windows knows", async () => {
   const questions = await openBrowser("Microsoft/Edge/User Data");
-  await openBridge(session, "edge", windows);
+  await openBridge(session, { browser: "edge" }, windows);
   questions[0].allow();
   const client = await connectTo((await ask()).address);
   const upload = (files: string[]) => ({ id: 2, method: "DOM.setFileInputFiles", params: { files, backendNodeId: 7 } });
@@ -130,9 +135,58 @@ test("a page gets files by the paths that Windows knows", async () => {
   client.close();
 });
 
+test("a page gets a file that only its own computer has by the path of the agent", async () => {
+  const questions = await openBrowser("Google/Chrome/User Data");
+  const uploadPath = () => Promise.reject(new Error("no such file"));
+  await openBridge(session, {}, { ...windows, uploadPath });
+  questions[0].allow();
+  const client = await connectTo((await ask()).address);
+  const upload = { id: 3, method: "DOM.setFileInputFiles", params: { files: ["C:\\a.txt"] } };
+
+  expect(await client.send(upload)).toEqual(upload);
+  client.close();
+});
+
+test("the pages of a program are behind its port", async () => {
+  const program = await openBrowser("Program");
+  await openBridge(session, { port: program.port }, windows);
+  await expect.poll(() => program.length).toBe(1);
+  program[0].allow();
+
+  const client = await connectTo((await ask()).address);
+
+  expect(await client.send({ id: 1, method: "Page.enable" })).toEqual({ id: 1, method: "Page.enable" });
+  client.close();
+});
+
+test("a port without pages is an error at once", async () => {
+  const silent = createServer((_request, response) => response.end("hello"));
+  servers.push(silent);
+  await new Promise<void>((done) => silent.listen(0, "127.0.0.1", done));
+  const { port } = silent.address() as AddressInfo;
+
+  await expect(openBridge(session, { port }, windows)).rejects.toThrow(String(port));
+  await expect(openBridge(session, { port: 1 }, windows)).rejects.toThrow("--remote-debugging-port=1");
+});
+
+test("the old connection of a session does not hide the new one", async () => {
+  const chrome = await openBrowser("Google/Chrome/User Data");
+  const edge = await openBrowser("Microsoft/Edge/User Data");
+  const old = await openBridge(session, { browser: "chrome" }, windows);
+  await openBridge(session, { browser: "edge" }, windows);
+
+  chrome[0].cancel();
+  await old.ended;
+
+  const answer = ask();
+  edge[0].allow();
+  expect((await answer).address).toBeTruthy();
+  (await connectTo((await answer).address)).close();
+});
+
 test("the command hears that the user refused", async () => {
   const questions = await openBrowser("Google/Chrome/User Data");
-  const { ended } = await openBridge(session, undefined, windows);
+  const { ended } = await openBridge(session, {}, windows);
   const answer = ask();
   await expect.poll(() => questions.length).toBe(1);
 
@@ -146,13 +200,13 @@ test("a browser that a crash left behind in its file does not hide the open one"
   await remember("Google/Chrome/User Data", 1);
   const questions = await openBrowser("Microsoft/Edge/User Data");
 
-  await openBridge(session, undefined, windows);
+  await openBridge(session, {}, windows);
 
   await expect.poll(() => questions.length).toBe(1);
   questions[0].cancel();
 });
 
 test("without an open browser the user learns where to turn the connection on", async () => {
-  await expect(openBridge(session, undefined, windows)).rejects.toThrow("edge://inspect/#remote-debugging");
-  await expect(openBridge(session, "chrome", windows)).rejects.toThrow("chrome://inspect/#remote-debugging");
+  await expect(openBridge(session, {}, windows)).rejects.toThrow("edge://inspect/#remote-debugging");
+  await expect(openBridge(session, { browser: "chrome" }, windows)).rejects.toThrow("chrome://inspect/#remote-debugging");
 });

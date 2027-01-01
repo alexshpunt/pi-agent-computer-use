@@ -56,6 +56,30 @@ Then ask the agent to use your browser. It runs `agent-browser --auto-connect`, 
 - With your permission the agent can use all tabs and all sites where you are logged in.
 - To save a file, the agent clicks the link, and the file goes to your download folder. The command `agent-browser download` works only in the browser of the agent.
 
+### Programs made of web pages
+
+Electron and WebView2 programs, such as Visual Studio Code, show web pages in their windows. `agent-browser` can work in these pages if the program starts with a debugging port:
+
+```bash
+"/mnt/c/Program Files/App/App.exe" --remote-debugging-port=9223 &
+agent-browser --cdp 9223 snapshot
+```
+
+- A WebView2 program takes the port from the variable `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, with the value `--remote-debugging-port=9223`. In WSL, add the name of the variable to `WSLENV`.
+- All programs on the computer can use an open debugging port, and they get what the program can do. Close the program when the work is done.
+- `desktop-axi open` does not start a program with a debugging port. The agent starts it from the shell.
+
+### Another computer
+
+With `--machine HOST` the agent does the same on another computer with Windows. `HOST` is a name from your SSH configuration, and the SSH login can be in Windows or in its WSL:
+
+```bash
+agent-browser --machine office --auto-connect edge
+agent-browser --machine office --cdp 9223 snapshot
+```
+
+The browser asks for the permission on the screen of that computer. Uploads work too: the file goes there first, and the copy is deleted at the end of the connection.
+
 ## Install
 
 You need [Pi](https://pi.dev/) and Node.js 22 or newer.

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { connectUserBrowser } from "../src/user-browser.js";
+import { connectToWindows } from "../src/connection.js";
 
-process.argv = [...process.argv.slice(0, 2), ...(await connectUserBrowser(process.argv.slice(2)))];
+process.argv = [...process.argv.slice(0, 2), ...(await connectToWindows(process.argv.slice(2)))];
 await import("agent-browser/bin/agent-browser.js");
