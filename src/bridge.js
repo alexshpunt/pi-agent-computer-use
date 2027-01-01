@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, get } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { uploadPaths } from "./upload-paths.js";
@@ -15,6 +15,12 @@ const BROWSERS = {
 
 /** @typedef {keyof typeof BROWSERS} BrowserId */
 /** @typedef {import("node:stream").Duplex} Duplex */
+/** @typedef {import("./windows.js").Windows} Windows */
+/**
+ * What agent-browser wants to control: a browser that the user has open, or the pages behind a port.
+ * @typedef {{ machine?: string, browser?: BrowserId, port?: number, target?: string }} Wanted
+ */
+/** @typedef {{ name: string, browser?: BrowserId, socket: Duplex, port: number, target: string }} Found */
 /** @typedef {{ address: string, first?: boolean, error?: string }} Answer The address for agent-browser, or why there is none. */
 
 /** The browsers that a person can name. */
@@ -26,15 +32,15 @@ export function bridgeFile(session) {
 }
 
 /**
- * Connects to a browser that the user has open, and waits in the background for the permission of the user.
- * It fails at once if no browser listens. `ended` resolves when the connection is over.
+ * Connects to a browser or a program, and waits in the background for the permission of the user.
+ * It fails at once if nothing listens. `ended` resolves when the connection is over.
  * @param {string} session
- * @param {string | undefined} browser
- * @param {Pick<typeof import("./windows.js"), "localAppData" | "connect" | "windowsPath">} windows
+ * @param {Wanted} wanted
+ * @param {Windows} windows
  */
-export async function openBridge(session, browser, windows) {
-  const { id, socket, port: browserPort, target } = await findBrowser(browser, windows);
-  const permission = handshake(socket, browserPort, target, BROWSERS[id].name);
+export async function openBridge(session, wanted, windows) {
+  const { name, browser, socket, port: upstreamPort, target } = await (wanted.port ? findPages(wanted, windows) : findBrowser(wanted, windows));
+  const permission = handshake(socket, upstreamPort, target, name);
   const secret = `/${randomBytes(16).toString("hex")}`;
   const file = bridgeFile(session);
   /** @type {PromiseWithResolvers<void>} */
@@ -54,20 +60,22 @@ export async function openBridge(session, browser, windows) {
   server.on("upgrade", async (request, client, head) => {
     if (request.url !== target || taken) return client.destroy();
     taken = true;
-    client.on("error", () => end.resolve()).once("close", () => end.resolve());
+    // agent-browser is gone at "end". The browser can answer later, and until then a new command must not come here.
+    for (const event of ["end", "close", "error"]) client.on(event, () => end.resolve());
     const early = await permission;
     client.write(
       `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(String(request.headers["sec-websocket-key"]))}\r\n\r\n`,
     );
     client.write(early);
     client.unshift(head);
-    client.pipe(uploadPaths(windows.windowsPath)).on("error", () => end.resolve()).pipe(socket);
+    client.pipe(uploadPaths(windows.uploadPath)).on("error", () => end.resolve()).pipe(socket);
     socket.pipe(client);
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", () => done(undefined)));
   const { port } = /** @type {import("node:net").AddressInfo} */ (server.address());
+  const url = `http://127.0.0.1:${port}${secret}`;
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  await writeFile(file, JSON.stringify({ browser: id, url: `http://127.0.0.1:${port}${secret}` }), { mode: 0o600 });
+  await writeFile(file, JSON.stringify({ ...wanted, browser, url }), { mode: 0o600 });
 
   permission.then(
     () => {
@@ -78,36 +86,65 @@ export async function openBridge(session, browser, windows) {
     () => setTimeout(end.resolve, 1_000),
   );
   const ended = end.promise.then(async () => {
-    await rm(file, { force: true });
+    // The session can have a newer bridge.
+    if ((await readFile(file, "utf8").catch(() => "")).includes(url)) await rm(file, { force: true });
     socket.destroy();
     server.close();
+    await windows.close().catch(() => {});
   });
   return { ended };
 }
 
-/** The first browser that listens. @param {string | undefined} wanted @param {Pick<typeof import("./windows.js"), "localAppData" | "connect">} windows */
-async function findBrowser(wanted, windows) {
+/** The first browser that listens. @param {Wanted} wanted @param {Windows} windows @returns {Promise<Found>} */
+async function findBrowser({ machine, browser: wanted }, windows) {
   const ids = BROWSER_IDS.filter((id) => !wanted || id === wanted);
-  const data = await windows.localAppData();
-  for (const id of ids) {
+  for (const browser of ids) {
+    const { name, folder } = BROWSERS[browser];
     // The browser writes this file when the user turns remote debugging on, and a crash can leave it behind.
-    const text = await readFile(path.join(data, BROWSERS[id].folder, "DevToolsActivePort"), "utf8").catch(() => "");
-    const [port, target] = text.trim().split(/\s+/);
+    const [port, target] = (await windows.readAppData(`${folder}/DevToolsActivePort`)).trim().split(/\s+/);
     if (!port || !target) continue;
     const socket = await windows.connect(Number(port)).catch(() => undefined);
-    if (socket) return { id, socket, port, target };
+    if (socket) return { name, browser, socket, port: Number(port), target };
   }
   const pages = ids.map((id) => `${BROWSERS[id].page} in ${BROWSERS[id].name}`).join(" or ");
   throw new Error(
-    `No open browser of the user accepts connections. Ask the user to open ${pages} and to turn on "Allow remote debugging for this browser instance". The browser remembers this. Then run the command again.`,
+    `No open browser of the user accepts connections${machine ? ` on ${machine}` : ""}. Ask the user to open ${pages}${machine ? " there" : ""} and to turn on "Allow remote debugging for this browser instance". The browser remembers this. Then run the command again.`,
   );
+}
+
+/** The program that has its pages behind a port. @param {Wanted} wanted @param {Windows} windows @returns {Promise<Found>} */
+async function findPages({ machine, port = 0, target }, windows) {
+  const name = `Port ${port} of ${machine ?? "Windows"}`;
+  const connect = () =>
+    windows.connect(port).catch(() => {
+      throw new Error(`${name} does not answer. Start the program from the shell with --remote-debugging-port=${port}, or a WebView2 program with the variable WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=${port}. WSL passes a variable to Windows only if WSLENV names it. The program must not run already.`);
+    });
+  target ??= await browserTarget(await connect(), port);
+  if (!target) throw new Error(`${name} answers, but it is not the debugging port of a browser or a program with web pages.`);
+  return { name, socket: await connect(), port, target };
+}
+
+/** Asks a debugging port for the address of its browser. @param {Duplex} socket @param {number} port @returns {Promise<string | undefined>} */
+function browserTarget(socket, port) {
+  return new Promise((done) => {
+    const signal = AbortSignal.timeout(10_000);
+    const createConnection = () => /** @type {import("node:net").Socket} */ (socket);
+    get({ host: "127.0.0.1", port, path: "/json/version", createConnection, signal }, async (response) => {
+      try {
+        const { webSocketDebuggerUrl } = JSON.parse((await response.toArray()).join(""));
+        done(new URL(webSocketDebuggerUrl).pathname);
+      } catch {
+        done(undefined);
+      }
+    }).once("error", () => done(undefined));
+  }).finally(() => socket.destroy());
 }
 
 /**
  * Asks the browser for a WebSocket. The browser answers only after the user pressed Allow. There is no time limit: the
  * browser shows its question also after the connection is gone, and then the button Allow does nothing.
  * Returns the bytes that came after the answer.
- * @param {Duplex} socket @param {string} port @param {string} target @param {string} name @returns {Promise<Buffer>}
+ * @param {Duplex} socket @param {number} port @param {string} target @param {string} name @returns {Promise<Buffer>}
  */
 function handshake(socket, port, target, name) {
   const key = randomBytes(16).toString("base64");

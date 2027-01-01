@@ -13,6 +13,8 @@ The package now gives the agent two commands in its shell: `desktop-axi` for the
 - **Breaking:** The `computer_*` tools, the `computer:` addresses and the skill `computer-use` are gone. The agent runs `desktop-axi` and `agent-browser` instead. Change your own skills and prompts if they name the old tools.
 - **Breaking:** Web pages open in the browser of `agent-browser`, with a separate browser for each Pi session.
 - To work in the Chrome or Edge that you have open, with your logins, the agent runs `agent-browser --auto-connect`. As before, you turn on remote debugging in the browser one time and press Allow for each connection. The Playwright Extension is not used any more.
+- For the pages inside Electron and WebView2 programs, the agent starts the program from the shell with a debugging port and runs `agent-browser --cdp PORT`, also from WSL. `desktop-axi open` does not start programs with a debugging port.
+- To work in a browser or a program on another Windows computer, the agent adds `--machine HOST` to `agent-browser --auto-connect` or `agent-browser --cdp PORT`.
 - Timed input and the pen are commands now: `desktop-axi play` presses and holds keys and mouse buttons at exact times, and `desktop-axi pen` draws with pressure and tilt.
 - To use another Windows computer, the agent adds `--machine HOST` to `desktop-axi`. `HOST` is a name from your SSH configuration. The `machines` in `computer-use.json` have no effect now.
 - The package does not need Pi Agent IDE any more. It works with it and without it.
@@ -28,8 +30,7 @@ The package now gives the agent two commands in its shell: `desktop-axi` for the
 - Pictures of a display that is not the main one.
 - The watch of a window in the background, with the frames of each action. `desktop-axi record` makes a film of the window instead.
 - The bridge to the built-in browser of VS Code.
-- From WSL, the connection to the web pages inside desktop programs, such as Electron and WebView2 programs. `desktop-axi` controls the windows of these programs.
-- The connection to a browser on another computer. `desktop-axi --machine HOST` controls its window.
+- A separate browser of the agent on another computer. There, the agent works in the browser that is open.
 
 ### Fixed
 
