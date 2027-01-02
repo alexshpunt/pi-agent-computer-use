@@ -1,7 +1,12 @@
 # A window with one control of each kind, to try desktop-axi on a real desktop.
-# It writes what it receives into the text "Log" at its lower edge.
-param([string]$Title = "Desktop axi test")
+# It writes what it receives into the text "Log" at its lower edge, and also into the file LogFile.
+param([string]$Title = "Desktop axi test", [string]$LogFile = "")
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+if ($LogFile) {
+  # So a point of the picture is a point of the window, also on a screen with large text.
+  $dpi = Add-Type -PassThru -Name Dpi -Namespace Parity -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
+  [void]$dpi::SetProcessDPIAware()
+}
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $form = New-Object System.Windows.Forms.Form -Property @{ Text = $Title; Width = 900; Height = 640 }
 $log = New-Object System.Windows.Forms.TextBox -Property @{
@@ -10,6 +15,7 @@ $log = New-Object System.Windows.Forms.TextBox -Property @{
 $script:lines = New-Object System.Collections.Generic.List[string]
 function Add-Log([string]$text) {
   $script:lines.Add($text)
+  if ($LogFile) { [IO.File]::AppendAllText($LogFile, "$text`n") }
   $log.Text = ($script:lines | Select-Object -Last 6) -join "`r`n"
 }
 function Add-Control($type, $name, $x, $y, $width, $height) {
@@ -65,4 +71,15 @@ $form.MainMenuStrip = $menu
 $form.add_FormClosing({
   if ($name.Text -and [System.Windows.Forms.MessageBox]::Show($form, "Close without saving?", "Unsaved", "YesNo") -eq "No") { $_.Cancel = $true }
 })
+if ($LogFile) {
+  $name.add_TextChanged({ Add-Log "name $($name.Text)" })
+  $form.add_SizeChanged({ Add-Log "state $($form.WindowState) $($form.Width)x$($form.Height)" })
+  $form.add_LocationChanged({ Add-Log "at $($form.Left),$($form.Top)" })
+  $tree.add_MouseEnter({ Add-Log "mouse enters the tree" })
+  # The test removes the folder at its end, also when it cannot close the window.
+  $guard = New-Object System.Windows.Forms.Timer -Property @{ Interval = 1000 }
+  $guard.add_Tick({ if (-not (Test-Path (Split-Path $LogFile))) { [Environment]::Exit(0) } })
+  $guard.Start()
+  $list.add_MouseWheel({ Add-Log "list wheel $($_.Delta)" })
+}
 [void]$form.ShowDialog()

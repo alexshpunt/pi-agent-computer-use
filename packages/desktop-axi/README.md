@@ -84,6 +84,12 @@ npm run check:desktop-axi
 
 The tests use a desktop in memory. `test/live/window.ps1` opens a window with one control of each kind, for a check on a real desktop.
 
+`DESKTOP_AXI_DRIVER` is the path of your own build of `cua-driver.exe`, for the desktop of this computer. The background process reads it when it starts. This command runs each command with the released driver and with your build, and prints a table. It needs WSL, and it uses the real mouse and keyboard:
+
+```sh
+node test/live/parity.ts released= new=/mnt/c/drivers/cua-driver.exe
+```
+
 A release has two packages: `desktop-axi.tgz`, and `circus-desktop.tgz` for Circus. The second one uses the names of the commands of Circus ([scripts/circus-names.ts](scripts/circus-names.ts)). [Releases](../../docs/releases.md#release-desktop-axi) describes how a version is published.
 
 ## License

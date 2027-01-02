@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { fetchRuntime, isFetching } from "../src/runtime/native-runtime.ts";
+import { fetchRuntime, findRuntime, isFetching } from "../src/runtime/native-runtime.ts";
 
 test("isFetching is true only while the driver is downloaded", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "desktop-axi-runtime-"));
@@ -31,5 +31,16 @@ test("isFetching is true only while the driver is downloaded", async () => {
   } finally {
     server.close();
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("DESKTOP_AXI_DRIVER starts an own build of the driver, and a wrong path is an error", async () => {
+  process.env.DESKTOP_AXI_DRIVER = import.meta.filename;
+  try {
+    assert.equal(await findRuntime(), import.meta.filename);
+    process.env.DESKTOP_AXI_DRIVER = "/no/cua-driver.exe";
+    await assert.rejects(findRuntime(), /names no file: \/no\/cua-driver\.exe/);
+  } finally {
+    delete process.env.DESKTOP_AXI_DRIVER;
   }
 });

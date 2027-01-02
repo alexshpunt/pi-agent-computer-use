@@ -474,3 +474,13 @@ test("timed input goes to the driver in one call, and its points need a screensh
   assert.equal("capture_id" in args, false);
   assert.equal(data.real, true);
 });
+
+test("a covered point is told as such by the released and by the newer driver", async () => {
+  for (const code of ["pointer_target_occluded", "target_occluded"]) {
+    const driver = new FakeDriver(form());
+    const desktop = desktopOf(driver);
+    const reference = await referenceTo(desktop, "Save");
+    driver.on.click = () => refused(code, { detail: "Paint covers it." });
+    await assert.rejects(desktop.click({ reference }, { real: true }), /Another window covers/);
+  }
+});
