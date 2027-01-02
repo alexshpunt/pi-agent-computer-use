@@ -35,6 +35,8 @@ interface Case {
   name: string;
   /** Its result must match the pattern in the log of the window or, with `answer`, in the text of the command. */
   act: (scene: Scene) => Promise<Answer>;
+  /** It opens the dialog of the window, which must not stay open after a fault. */
+  dialog?: true;
   log?: RegExp;
   answer?: RegExp;
 }
@@ -114,6 +116,7 @@ const CASES: Case[] = [
       const yes = /button "(?:Yes|&Yes|Да|&Да)" \[ref=(e\d+)\]/.exec(answer.text)?.[1];
       return yes ? scene.axi("click", `@${yes}`) : { text: answer.text, failed: true };
     },
+    dialog: true,
     log: /answer Yes/,
   },
   { name: "click point", act: point("click", "600,150"), log: /down Left .* x1/ },
@@ -178,6 +181,14 @@ const CASES: Case[] = [
   },
 ];
 
+/** Answers "No" in the dialog of the test window. An open dialog blocks the window, and then all later cases fail. */
+const answerNo = `
+$user = Add-Type -PassThru -Name User -Namespace Parity -MemberDefinition '
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string kind, string title);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);'
+$dialog = $user::FindWindow('#32770', 'Question')
+if ($dialog -ne [IntPtr]::Zero) { [void]$user::PostMessage($dialog, 0x111, [IntPtr]7, [IntPtr]::Zero) }`;
+
 const windowsPath = async (file: string) => (await run("wslpath", ["-w", file])).stdout.trim();
 
 let folder = "";
@@ -238,7 +249,7 @@ async function tryDriver(
     const open = await axi("wait", "WINDOW", "--timeout", "40");
     if (open.failed) return new Map([["start", open.text]]);
     name = /\bw\d+\b/.exec(open.text)?.[0] ?? title;
-    for (const { name: step, act, log, answer } of CASES) {
+    for (const { name: step, act, dialog, log, answer } of CASES) {
       if (only && !step.includes(only)) continue;
       const before = (await read()).length;
       const news = async () => (await read()).slice(before);
@@ -258,6 +269,7 @@ async function tryDriver(
       const fault = result.failed ? line : `no effect: ${line}`;
       results.set(step, works ? `works, ${time}` : `**fails**, ${time}: ${fault}`);
       console.error(`${label} | ${step} | ${results.get(step)}`);
+      if (dialog && !works) await run(POWERSHELL, ["-NoProfile", "-Command", answerNo]);
     }
   } finally {
     child.kill();
