@@ -58,7 +58,7 @@ To abandon an unpublished release, run **Cancel release** with the version and t
 
 Versions up to 0.3.1 are in the archived repository [desktop-axi](https://github.com/alexshpunt/desktop-axi).
 
-For the first version on npm, run the workflow without `publish`, download `desktop-axi.tgz` from the release and publish it by hand with `npm publish desktop-axi.tgz --access public`. Then attach the Trusted Publisher: `npm trust github @alexshpunt/desktop-axi --repo alexshpunt/agent-computer-use --file desktop-axi-release.yml --env npm`.
+The Trusted Publisher of the package names this repository, the workflow `desktop-axi-release.yml` and the environment `npm`. To set it again, run `npm trust github @alexshpunt/desktop-axi --repo alexshpunt/agent-computer-use --file desktop-axi-release.yml --env npm --allow-publish`.
 
 ## One-time setup
 
