@@ -1,35 +1,18 @@
 /**
  * Runs each command of desktop-axi on the test window with several drivers, and prints one table.
  *
- *   node test/live/parity.ts released=  new=/mnt/c/drivers/cua-driver.exe  [--only click]
+ *   node test/live/parity.ts released=  new=/mnt/c/drivers/cua-driver.exe  [--only click] [--covered]
+ *
+ * With --covered, a window of another program is over the test window and has the focus. It runs the commands that work in the
+ * background, and a command that takes the focus away fails.
  *
  * It runs in WSL. It uses the real mouse and keyboard, so nobody must work at the computer. The test window writes what it
  * receives into a file, so a command counts only if the program saw it, whatever the driver says.
  */
-import { execFile, spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
-import { promisify } from "node:util";
+import { Agent, type Answer, type LogWindow, openCover, powershell, withFolder } from "./desk.ts";
 
-const ROOT = path.join(import.meta.dirname, "../..");
-const MAIN = path.join(ROOT, "dist/main.js");
-const POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
-const run = promisify(execFile);
-
-interface Answer {
-  text: string;
-  failed: boolean;
-}
-
-interface Scene {
-  /** Runs one command. The word WINDOW stands for the test window. */
-  axi: (...args: string[]) => Promise<Answer>;
-  /** The reference of the first element with this role and name. */
-  ref: (role: string, name: string) => Promise<string>;
-  /** What the window received since the case began. */
-  log: () => Promise<string>;
-}
+type Scene = Pick<Agent, "axi" | "ref">;
 
 interface Case {
   name: string;
@@ -40,6 +23,10 @@ interface Case {
   log?: RegExp;
   answer?: RegExp;
 }
+
+/** These need the foreground or change the window itself, so they do not run with --covered. */
+const FOREGROUND =
+  /--real|--hold|^(?:hover|pen|play|menu|move|resize|maximize|restore|minimize|focus|close|screenshot of)/;
 
 const element =
   (command: string, role: string, name: string, ...rest: string[]) =>
@@ -105,6 +92,22 @@ const CASES: Case[] = [
     name: "select option",
     act: element("select", "combobox", "Color", "Green"),
     log: /color Green/,
+  },
+  { name: "click tab", act: element("click", "tab", "Second"), log: /tab Second/ },
+  {
+    name: "click in an embedded window",
+    act: element("click", "button", "Inner button"),
+    log: /inner click/,
+  },
+  {
+    name: "fill in an embedded window",
+    act: element("fill", "textbox", "Inner text", "inside"),
+    log: /inner text inside/,
+  },
+  {
+    name: "click --real in an embedded window",
+    act: element("click", "button", "Inner button", "--real"),
+    log: /inner click/,
   },
   { name: "click tree item", act: element("click", "treeitem", "Root"), log: /tree Root/ },
   {
@@ -189,92 +192,44 @@ $user = Add-Type -PassThru -Name User -Namespace Parity -MemberDefinition '
 $dialog = $user::FindWindow('#32770', 'Question')
 if ($dialog -ne [IntPtr]::Zero) { [void]$user::PostMessage($dialog, 0x111, [IntPtr]7, [IntPtr]::Zero) }`;
 
-const windowsPath = async (file: string) => (await run("wslpath", ["-w", file])).stdout.trim();
-
 let folder = "";
 
 async function tryDriver(
   label: string,
   driver: string,
   only: string,
+  covered: boolean,
 ): Promise<Map<string, string>> {
-  const title = `Desktop axi parity ${label}`;
-  const logFile = path.join(folder, `${label}.log`);
-  const env = {
-    ...process.env,
-    DESKTOP_AXI_SESSION: `p${process.pid}-${label}`,
-    DESKTOP_AXI_DRIVER: driver,
-    XDG_RUNTIME_DIR: folder,
-  };
-  const read = () => readFile(logFile, "utf8").catch(() => "");
-  const script = await windowsPath(path.join(import.meta.dirname, "window.ps1"));
-  const child = spawn(
-    POWERSHELL,
-    [
-      "-NoProfile",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-File",
-      script,
-      "-Title",
-      title,
-      "-LogFile",
-      await windowsPath(logFile),
-    ],
-    { stdio: "ignore" },
-  );
-  let name = title;
-  const axi = (...args: string[]): Promise<Answer> =>
-    run(process.execPath, [MAIN, ...args.map((arg) => (arg === "WINDOW" ? name : arg))], {
-      env,
-      timeout: 90_000,
-    }).then(
-      ({ stdout }) => ({ text: stdout.trim(), failed: false }),
-      (error: { stderr?: string; message: string }) => ({
-        text: (error.stderr || error.message).trim(),
-        failed: true,
-      }),
-    );
-  const ref = async (role: string, wanted: string) => {
-    const { text } = await axi("snapshot", "WINDOW", "--all", "--limit", "1000");
-    const row = text
-      .split("\n")
-      .find((line) => line.trim().startsWith(`- ${role} ${JSON.stringify(wanted)}`));
-    const found = /\[ref=(e\d+)\]/.exec(row ?? "")?.[1];
-    if (!found) throw new Error(`the snapshot has no ${role} ${wanted}`);
-    return `@${found}`;
-  };
+  const agent = new Agent(folder, label, driver);
+  let cover: LogWindow | undefined;
   const results = new Map<string, string>();
   try {
-    const open = await axi("wait", "WINDOW", "--timeout", "40");
+    const open = await agent.start();
     if (open.failed) return new Map([["start", open.text]]);
-    name = /\bw\d+\b/.exec(open.text)?.[0] ?? title;
+    if (covered) cover = await openCover(folder, label, driver);
     for (const { name: step, act, dialog, log, answer } of CASES) {
-      if (only && !step.includes(only)) continue;
-      const before = (await read()).length;
-      const news = async () => (await read()).slice(before);
+      if ((only && !step.includes(only)) || (covered && FOREGROUND.test(step))) continue;
+      const before = (await agent.window.read()).length;
+      const coverBefore = (await cover?.read())?.length;
       const begin = performance.now();
-      const result = await act({ axi, ref, log: news }).catch((error: Error) => ({
+      const result = await act(agent).catch((error: Error) => ({
         text: error.message,
         failed: true,
       }));
       const time = `${Math.round(performance.now() - begin)} ms`;
-      let seen = !log;
-      for (let waited = 0; !result.failed && !seen && waited < 2500; waited += 100) {
-        seen = log!.test(await news());
-        if (!seen) await delay(100);
-      }
+      const seen = !log || (!result.failed && (await agent.window.has(log, before)));
       const line = result.text.split("\n")[0]!.replaceAll("|", "/").slice(0, 160);
-      const works = !result.failed && seen && (!answer || answer.test(result.text));
-      const fault = result.failed ? line : `no effect: ${line}`;
+      // A dialog takes the focus by itself.
+      const disturbed = !dialog && (await cover?.read())?.slice(coverBefore).split("\n")[0];
+      const works = !result.failed && seen && !disturbed && (!answer || answer.test(result.text));
+      const fault = result.failed ? line : `${disturbed || "no effect"}: ${line}`;
       results.set(step, works ? `works, ${time}` : `**fails**, ${time}: ${fault}`);
       console.error(`${label} | ${step} | ${results.get(step)}`);
-      if (dialog && !works) await run(POWERSHELL, ["-NoProfile", "-Command", answerNo]);
+      if (dialog && !works) await powershell(answerNo);
     }
   } finally {
-    child.kill();
-    // The background process would keep its driver for 30 minutes.
-    await run("pkill", ["-f", `Agent ${env.DESKTOP_AXI_SESSION}`]).catch(() => undefined);
+    cover?.close();
+    await agent.close();
   }
   return results;
 }
@@ -282,20 +237,18 @@ async function tryDriver(
 const args = process.argv.slice(2);
 const at = args.indexOf("--only");
 const only = at < 0 ? "" : args.splice(at, 2)[1]!;
-// Windows must reach the log file, so the folder is below the working folder.
-folder = await mkdtemp(path.join(process.cwd(), ".parity-"));
-try {
+const coveredAt = args.indexOf("--covered");
+const covered = coveredAt >= 0 && args.splice(coveredAt, 1).length > 0;
+await withFolder(async (made) => {
+  folder = made;
   const columns: [string, Map<string, string>][] = [];
   for (const arg of args) {
     const [label = "", driver = ""] = arg.split("=");
-    columns.push([label, await tryDriver(label, driver, only)]);
+    columns.push([label, await tryDriver(label, driver, only, covered)]);
   }
   console.log(`| Command | ${columns.map(([label]) => label).join(" | ")} |`);
   console.log(`| --- | ${columns.map(() => "---").join(" | ")} |`);
   const steps = new Set(columns.flatMap(([, results]) => [...results.keys()]));
   for (const step of steps)
     console.log(`| ${step} | ${columns.map(([, r]) => r.get(step) ?? "not run").join(" | ")} |`);
-} finally {
-  await delay(500);
-  await rm(folder, { recursive: true, force: true }).catch(() => undefined);
-}
+});

@@ -58,13 +58,16 @@ $list.add_SelectedIndexChanged({ Add-Log "list $($list.Text)" })
 $tree = Add-Control TreeView "Tree" 270 205 200 200
 $root = $tree.Nodes.Add("Root"); [void]$root.Nodes.Add("Leaf A"); [void]$root.Nodes.Add("Leaf B")
 $tree.add_AfterSelect({ Add-Log "tree $($tree.SelectedNode.Text)" })
-$canvas = Add-Control Panel "Canvas" 480 40 390 365
+$canvas = Add-Control Panel "Canvas" 480 40 390 265
 $canvas.BackColor = "White"
 $canvas.add_MouseDown({ Add-Log "down $($_.Button) $($_.X),$($_.Y) x$($_.Clicks) $([System.Windows.Forms.Control]::ModifierKeys)" })
 $canvas.add_MouseUp({ Add-Log "up $($_.Button) $($_.X),$($_.Y)" })
 $canvas.add_MouseWheel({ Add-Log "wheel $($_.Delta) $($_.X),$($_.Y)" })
 $canvas.add_MouseEnter({ Add-Log "mouse enters" })
 $name.add_KeyDown({ if ($_.Control -or $_.KeyCode -eq "Return") { Add-Log "key $($_.KeyData)" } })
+$tabs = Add-Control TabControl "Tabs" 270 40 200 155
+"First", "Second", "Third" | ForEach-Object { $tabs.TabPages.Add($_) }
+$tabs.add_SelectedIndexChanged({ Add-Log "tab $($tabs.SelectedTab.Text)" })
 $form.Controls.Add($log)
 $form.Controls.Add($menu)
 $form.MainMenuStrip = $menu
@@ -76,6 +79,10 @@ if ($LogFile) {
   $form.add_SizeChanged({ Add-Log "state $($form.WindowState) $($form.Width)x$($form.Height)" })
   $form.add_LocationChanged({ Add-Log "at $($form.Left),$($form.Top)" })
   $tree.add_MouseEnter({ Add-Log "mouse enters the tree" })
+  $form.add_Shown({
+    $inner = Join-Path $PSScriptRoot "embedded.ps1"
+    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$inner`" -Parent $($form.Handle) -LogFile `"$LogFile`""
+  })
   # The test removes the folder at its end, also when it cannot close the window.
   $guard = New-Object System.Windows.Forms.Timer -Property @{ Interval = 1000 }
   $guard.add_Tick({ if (-not (Test-Path (Split-Path $LogFile))) { [Environment]::Exit(0) } })
