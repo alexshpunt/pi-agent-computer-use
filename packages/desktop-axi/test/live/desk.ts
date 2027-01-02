@@ -88,6 +88,8 @@ export class Agent {
     await this.window.start("window.ps1", "-Title", this.name);
     const open = await this.axi("wait", "WINDOW", "--timeout", "40");
     this.name = /\bw\d+\b/.exec(open.text)?.[0] ?? this.name;
+    // Until it is a part of the window, it takes the focus.
+    await this.window.has(/inner window is there/, 0, 20_000);
     return open;
   }
 

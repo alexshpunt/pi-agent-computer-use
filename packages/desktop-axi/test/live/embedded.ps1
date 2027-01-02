@@ -21,6 +21,7 @@ $form.add_Shown({
   [void]$native::SetWindowLong($form.Handle, -16, 0x50000000)
   [void]$native::SetParent($form.Handle, [IntPtr]$Parent)
   $form.Location = New-Object System.Drawing.Point 480, 312
+  Add-Log "inner window is there"
 })
 $guard = New-Object System.Windows.Forms.Timer -Property @{ Interval = 1000 }
 $guard.add_Tick({ if (-not $native::IsWindow([IntPtr]$Parent)) { [Environment]::Exit(0) } })
