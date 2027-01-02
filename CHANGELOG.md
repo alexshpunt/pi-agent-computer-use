@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1 — 2027-01-02
+
+### Changed
+
+- The project is now called Agent Computer Use, and its repository is [agent-computer-use](https://github.com/alexshpunt/agent-computer-use). The package is still `pi-agent-computer-use`, so you do not change your installation.
+- `desktop-axi` is now a package of its own on npm. An agent without Pi gets it with `npm install -g @alexshpunt/desktop-axi`. The Pi package still contains it.
+
 ## 1.0.0 — 2027-01-01
 
 The package now gives the agent two commands in its shell: `desktop-axi` for the windows of Windows programs, and `agent-browser` for web pages. They replace all tools of the package. A new session finds them without any setup.
