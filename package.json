@@ -25,20 +25,23 @@
   ],
   "license": "MIT",
   "author": "Alex Shpunt",
-  "homepage": "https://github.com/alexshpunt/pi-agent-computer-use#readme",
+  "homepage": "https://github.com/alexshpunt/agent-computer-use#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/alexshpunt/pi-agent-computer-use.git"
+    "url": "git+https://github.com/alexshpunt/agent-computer-use.git"
   },
   "bugs": {
-    "url": "https://github.com/alexshpunt/pi-agent-computer-use/issues"
+    "url": "https://github.com/alexshpunt/agent-computer-use/issues"
   },
   "type": "module",
+  "workspaces": [
+    "packages/desktop-axi"
+  ],
   "pi": {
     "extensions": [
       "./src/index.ts"
     ],
-    "image": "https://raw.githubusercontent.com/alexshpunt/pi-agent-computer-use/develop/assets/banner.png"
+    "image": "https://raw.githubusercontent.com/alexshpunt/agent-computer-use/develop/assets/banner.png"
   },
   "engines": {
     "node": ">=22.19.0"
@@ -46,10 +49,11 @@
   "scripts": {
     "test": "vitest run --config vitest.config.ts",
     "test:integration": "pi-test run -- vitest run --config vitest.integration.config.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "check:desktop-axi": "npm run check --workspace packages/desktop-axi"
   },
   "dependencies": {
-    "@alexshpunt/desktop-axi": "https://github.com/alexshpunt/desktop-axi/releases/download/v0.3.1/desktop-axi.tgz",
+    "@alexshpunt/desktop-axi": "0.3.2",
     "agent-browser": "0.45.1"
   },
   "bundleDependencies": [

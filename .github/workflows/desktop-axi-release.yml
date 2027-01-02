@@ -1,0 +1,82 @@
+# yamllint disable rule:line-length rule:comments rule:document-start rule:truthy
+name: Release desktop-axi
+
+# The version comes from packages/desktop-axi/package.json. A second run for the same version continues where the first one stopped.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to npm after the GitHub release (requires npm approval)
+        default: true
+        type: boolean
+
+concurrency:
+  group: desktop-axi-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "24.19.0"
+  NPM_VERSION: "11.19.0"
+
+jobs:
+  release:
+    name: Create the GitHub release
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.pack.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Install dependencies
+        run: |
+          npm install --global "npm@${NPM_VERSION}"
+          npm ci
+      - name: Check
+        run: npm run check:desktop-axi
+      - name: Pack for npm and for Circus
+        id: pack
+        run: bash scripts/release/pack-desktop-axi.sh .tmp/desktop-axi
+      - name: Create the release without replacing an old one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.pack.outputs.tag }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" .tmp/desktop-axi/*.tgz --target "$GITHUB_SHA" --latest=false --title "desktop-axi ${TAG#desktop-axi-v}" \
+              --notes "Install: \`npm install -g @alexshpunt/desktop-axi\`. \`circus-desktop.tgz\` is the program for Circus."
+
+  publish:
+    name: Publish to npm
+    needs: release
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+      - name: Publish the archive of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          npm install --global "npm@${NPM_VERSION}"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern desktop-axi.tgz
+          npm view "@alexshpunt/desktop-axi@${TAG#desktop-axi-v}" version 2>/dev/null | grep -q . ||
+            npm publish ./desktop-axi.tgz --access public --provenance

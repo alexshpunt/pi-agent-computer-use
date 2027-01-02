@@ -60,7 +60,7 @@ describe("release freeze", () => {
 });
 
 describe("candidate verification", () => {
-  const evidence: CandidateEvidence = { version: "0.2.0", repository: "alexshpunt/pi-agent-computer-use", pullRequest: 7, headCommit: "head",
+  const evidence: CandidateEvidence = { version: "0.2.0", repository: "alexshpunt/agent-computer-use", pullRequest: 7, headCommit: "head",
     baseCommit: "base", tree: "tree", runId: 42, sha256: "", sha512: "" };
   const expected = { repository: evidence.repository, pullRequest: 7, runId: 42, headCommit: "head", version: "0.2.0", tree: "tree", parents: ["base"] };
 
