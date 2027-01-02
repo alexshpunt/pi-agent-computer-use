@@ -157,7 +157,8 @@ const CASES: Case[] = [
       const focus = await scene.axi("click", ref, "--real");
       return focus.failed ? focus : scene.axi("play", "WINDOW", "q", "wait:100", "w:50");
     },
-    log: /name .*qw/,
+    // The keys are places on the keyboard: a Russian layout gives other letters.
+    log: /name .*(?:qw|йц)/,
   },
   { name: "menu", act: window("menu", "File > Save as"), log: /menu save as/ },
   { name: "wait --text", act: window("wait", "--text", "Locked"), answer: /^/ },
