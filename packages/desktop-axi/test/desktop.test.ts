@@ -164,14 +164,17 @@ test("select takes the option of a combo box, and the item of any other list", a
 });
 
 test("check sends nothing if the box has the state already", async () => {
-  const driver = new FakeDriver(form());
-  driver.windows[0]!.elements!.push({ role: "CheckBox", name: "Gift", checked: "on" });
-  const desktop = desktopOf(driver);
-  const box = await referenceTo(desktop, "Gift");
-  await desktop.check(box, true);
-  assert.deepEqual(driver.tools, []);
-  await desktop.check(box, false);
-  assert.deepEqual(driver.tools, ["click"]);
+  // The newer driver says true for "on".
+  for (const checked of ["on", true]) {
+    const driver = new FakeDriver(form());
+    driver.windows[0]!.elements!.push({ role: "CheckBox", name: "Gift", checked });
+    const desktop = desktopOf(driver);
+    const box = await referenceTo(desktop, "Gift");
+    await desktop.check(box, true);
+    assert.deepEqual(driver.tools, []);
+    await desktop.check(box, false);
+    assert.deepEqual(driver.tools, ["click"]);
+  }
 });
 
 test("a point needs a screenshot of the window in its present size", async () => {
