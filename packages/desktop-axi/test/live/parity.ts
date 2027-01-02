@@ -222,7 +222,9 @@ async function tryDriver(
       // A dialog takes the focus by itself.
       const disturbed = !dialog && (await cover?.read())?.slice(coverBefore).split("\n")[0];
       const works = !result.failed && seen && !disturbed && (!answer || answer.test(result.text));
-      const fault = result.failed ? line : `${disturbed || "no effect"}: ${line}`;
+      const fault = result.failed
+        ? line
+        : `${disturbed || "no effect"}: ${line} ${JSON.stringify((await agent.window.read()).slice(before))}`;
       results.set(step, works ? `works, ${time}` : `**fails**, ${time}: ${fault}`);
       console.error(`${label} | ${step} | ${results.get(step)}`);
       if (dialog && !works) await powershell(answerNo);
