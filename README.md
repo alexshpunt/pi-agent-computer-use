@@ -1,16 +1,16 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Pi Agent Computer Use" width="100%">
+  <img src="assets/banner.png" alt="Agent Computer Use" width="100%">
 </p>
 
-<h1 align="center">Pi Agent Computer Use</h1>
+<h1 align="center">Agent Computer Use</h1>
 
-<p align="center">Lets your Pi agent use Windows programs and web pages: it reads the window, clicks, types and checks what happened.</p>
+<p align="center">Lets your coding agent use Windows programs and web pages: it reads the window, clicks, types and checks what happened.</p>
 
 <div align="center">
 
 [![npm version](https://img.shields.io/npm/v/pi-agent-computer-use)](https://www.npmjs.com/package/pi-agent-computer-use)
 [![npm downloads](https://img.shields.io/npm/dm/pi-agent-computer-use)](https://www.npmjs.com/package/pi-agent-computer-use)
-[![CI status](https://github.com/alexshpunt/pi-agent-computer-use/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/alexshpunt/pi-agent-computer-use/actions/workflows/ci.yml)
+[![CI status](https://github.com/alexshpunt/agent-computer-use/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/alexshpunt/agent-computer-use/actions/workflows/ci.yml)
 [![MIT license](https://img.shields.io/npm/l/pi-agent-computer-use)](./LICENSE)
 
 </div>
@@ -19,11 +19,11 @@ Ask your agent to do something on your computer, for example "rename these layer
 
 ## What it does
 
-The package puts two programs into the shell of the [Pi coding agent](https://pi.dev/) and tells the agent about them:
+The agent gets two programs in its shell:
 
 | Command | Controls | Project |
 | --- | --- | --- |
-| `desktop-axi` | The windows of Windows programs | [desktop-axi](https://github.com/alexshpunt/desktop-axi), with a [fork of Cua Driver](https://github.com/alexshpunt/cua) |
+| `desktop-axi` | The windows of Windows programs | [desktop-axi](packages/desktop-axi) in this repository, with a [fork of Cua Driver](https://github.com/alexshpunt/cua) |
 | `agent-browser` | Web pages, in a browser of its own or in the one that you have open | [agent-browser](https://github.com/vercel-labs/agent-browser) from Vercel |
 
 The agent runs them as ordinary commands. It reads a window or a page as text with short references, acts on a reference, and looks again:
@@ -39,9 +39,18 @@ $ desktop-axi fill @e2 "Hello"
 filled document "Text editor" in w1 "Untitled - Notepad"
 ```
 
-There are no tools to load and no settings. The commands work in the Bash tool of Pi, in PowerShell and in the shell of [Pi Agent IDE](https://github.com/alexshpunt/pi-agent-ide). `desktop-axi --help` and `agent-browser --help` show all that they can do.
+The package `pi-agent-computer-use` adds both programs to the [Pi coding agent](https://pi.dev/) and tells the agent about them. There are no tools to load and no settings. The commands work in the Bash tool of Pi, in PowerShell and in the shell of [Agent IDE](https://github.com/alexshpunt/agent-ide). `desktop-axi --help` and `agent-browser --help` show all that they can do.
 
 Each Pi session has its own browser. It closes after 30 minutes without a command. Set `AGENT_BROWSER_IDLE_TIMEOUT_MS` before you start Pi for a different time.
+
+## Other agents
+
+The two programs do not need Pi. Each agent that can run a shell command can use them, such as Claude Code, Codex or OpenCode:
+
+- [Circus](https://github.com/alexshpunt/circus-app), a desktop window for coding agents, brings both programs to all of them, as `circus desktop` and `circus browser`.
+- Without Circus, install [desktop-axi](packages/desktop-axi#install) and [agent-browser](https://github.com/vercel-labs/agent-browser), and tell the agent to read `desktop-axi --help` and `agent-browser --help`.
+
+The connections of `agent-browser` from WSL and to another computer in the next part are a part of the Pi package and of Circus.
 
 ## Your own browser
 
@@ -112,7 +121,7 @@ Version 1.0 replaces the tools of the package with the two commands. You do not 
 
 ## Feedback
 
-[Open an issue](https://github.com/alexshpunt/pi-agent-computer-use/issues) or start a [discussion](https://github.com/alexshpunt/pi-agent-computer-use/discussions). [Releases](docs/releases.md) describes how a version is published.
+[Open an issue](https://github.com/alexshpunt/agent-computer-use/issues) or start a [discussion](https://github.com/alexshpunt/agent-computer-use/discussions). [Releases](docs/releases.md) describes how a version is published.
 
 ## License
 

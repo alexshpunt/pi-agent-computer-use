@@ -1,14 +1,17 @@
-# Develop and release Pi Agent Computer Use
+# Develop and release Agent Computer Use
 
-Feature branches merge into `develop`. Ready changes merge into `main` through a pinned promotion PR. A versioned release starts from `main` and freezes it until the package is published and `main` has been merged back into `develop`, or the unpublished release is canceled. `develop` stays open throughout. The flow follows [Pi Agent IDE](https://github.com/alexshpunt/pi-agent-ide/blob/main/docs/releases.md), adapted to npm and one package.
+The repository has two packages. `pi-agent-computer-use` in the root is the extension for Pi, and most of this page is about it. `@alexshpunt/desktop-axi` in `packages/desktop-axi` is the program for Windows, with [releases of its own](#release-desktop-axi). The Pi package contains a copy of the program from the same commit, so it does not wait for a release of the program.
+
+Feature branches merge into `develop`. Ready changes merge into `main` through a pinned promotion PR. A versioned release starts from `main` and freezes it until the package is published and `main` has been merged back into `develop`, or the unpublished release is canceled. `develop` stays open throughout. The flow follows [Agent IDE](https://github.com/alexshpunt/agent-ide/blob/main/docs/releases.md), adapted to npm and one package.
 
 ## Workflows
 
 | Workflow | Trigger | What it does |
 | --- | --- | --- |
-| CI (`ci.yml`) | Push and PR | The `Validate` job runs typecheck, unit and integration tests. On a PR to `main` it enforces the release freeze. On a release PR it also builds the candidate archive. |
+| CI (`ci.yml`) | Push and PR | The `Validate` job runs typecheck, unit and integration tests, and the check of desktop-axi. On a PR to `main` it enforces the release freeze. On a release PR it also builds the candidate archive. |
 | Start release (`release-start.yml`) | Manual, on `main` | Creates `release/X.Y.Z` with the version and changelog section, then opens its PR to `main`. |
 | Publish to npm (`release.yml`) | Manual, on `main` | Verifies the merged release PR and its candidate run, publishes that exact archive after approval, tags it and creates the GitHub release, then synchronizes `develop`. |
+| Release desktop-axi (`desktop-axi-release.yml`) | Manual, on `main` | Packs the program for npm and for Circus, creates a GitHub release and publishes to npm after approval. |
 | Cancel release (`release-cancel.yml`) | Manual, on `main` | Closes an unpublished release PR and deletes its branch. |
 | Synchronize main into develop (`sync-develop.yml`) | Push to `main` | Merges `main` into `develop` unless a release is active. |
 
@@ -46,6 +49,17 @@ After publication the finish job waits until the registry serves the version, co
 
 To abandon an unpublished release, run **Cancel release** with the version and the confirmation `cancel`. If its PR already merged, revert it on `main` first. A published or tagged version cannot be canceled.
 
+## Release desktop-axi
+
+1. Raise the version in `packages/desktop-axi/package.json` and in `dependencies` of the root `package.json`, then run `npm install`. Both versions must be the same, because npm otherwise looks for the program in the registry.
+2. Bring the change to `main`, as [Promote to main](#promote-to-main) describes.
+3. Run **Release desktop-axi** on `main`. It creates the release `desktop-axi-vX.Y.Z` with `desktop-axi.tgz` and `circus-desktop.tgz`. Then it waits for the approval of the `npm` environment and publishes `desktop-axi.tgz`. A second run continues where the first one stopped.
+4. Circus installs a fixed version. To give it the new one, change the address and the checksum of `circus-desktop.tgz` in `crates/agent-host/src/programs/install.mjs` of circus-core.
+
+Versions up to 0.3.1 are in the archived repository [desktop-axi](https://github.com/alexshpunt/desktop-axi).
+
+For the first version on npm, run the workflow without `publish`, download `desktop-axi.tgz` from the release and publish it by hand with `npm publish desktop-axi.tgz --access public`. Then attach the Trusted Publisher: `npm trust github @alexshpunt/desktop-axi --repo alexshpunt/agent-computer-use --file desktop-axi-release.yml --env npm`.
+
 ## One-time setup
 
 The repository owner configures these before the first release:
@@ -63,7 +77,7 @@ npm cannot attach a Trusted Publisher to a package that does not exist yet, so 0
 1. Run **Start release** with `0.1.0` and its notes, wait for the candidate run and squash-merge the release PR.
 2. Run **Publish to npm** with `publish: false`. It keeps the verified archive as the `release-0.1.0` artifact.
 3. Download that artifact (`gh run download <run> --name release-0.1.0`), check that `sha512` in `candidate.json` matches the archive, and publish it: `npm publish pi-agent-computer-use-0.1.0.tgz --access public`.
-4. Attach the Trusted Publisher: `npm trust github pi-agent-computer-use --repo alexshpunt/pi-agent-computer-use --file release.yml --env npm` (npm 11.10 or newer). A new relationship expires if no trusted publish succeeds within two days, so later versions should follow soon or the relationship is recreated.
+4. Attach the Trusted Publisher: `npm trust github pi-agent-computer-use --repo alexshpunt/agent-computer-use --file release.yml --env npm` (npm 11.10 or newer). A new relationship expires if no trusted publish succeeds within two days, so later versions should follow soon or the relationship is recreated.
 5. Run **Publish to npm** again with `publish: true` and the same PR and run. It finds 0.1.0 in the registry with the candidate's integrity, creates the `v0.1.0` tag and GitHub release, and synchronizes `develop`.
 
 Every later version publishes through the workflow.

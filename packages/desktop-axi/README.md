@@ -1,6 +1,6 @@
 # desktop-axi
 
-`desktop-axi` controls the windows of Windows programs from the command line. It is made for coding agents: an agent reads a window as text, and then clicks, types and looks again. For web pages, use [agent-browser](https://github.com/vercel-labs/agent-browser).
+`desktop-axi` controls the windows of Windows programs from the command line. It is made for coding agents: an agent reads a window as text, and then clicks, types and looks again. For web pages, use [agent-browser](https://github.com/vercel-labs/agent-browser). [Agent Computer Use](../../README.md) puts both programs together for the Pi coding agent.
 
 The project follows the [AXI](https://axi.md/) pattern, as [linear-axi](https://github.com/alexshpunt/linear-axi) and [websearch-axi](https://github.com/alexshpunt/websearch-axi).
 
@@ -33,7 +33,7 @@ You need Node.js 22 or newer, and one of these:
 npm install -g https://github.com/alexshpunt/desktop-axi/releases/latest/download/desktop-axi.tgz
 ```
 
-Run the same command to update. To install from a checkout, run `npm install && npm link`.
+Run the same command to update. To install from a checkout, run `npm install` in the root of the repository and `npm link` in this folder.
 
 The first command downloads the driver from its GitHub release and checks its hash. The driver is a [fork of Cua Driver](https://github.com/alexshpunt/cua).
 
@@ -75,14 +75,16 @@ People and other agents see the name of an agent, such as `Fix the login · t33n
 
 ## Development
 
+Run these commands in the root of the repository:
+
 ```sh
 npm install
-npm run check
+npm run check:desktop-axi
 ```
 
 The tests use a desktop in memory. `test/live/window.ps1` opens a window with one control of each kind, for a check on a real desktop.
 
-A release has two packages: `desktop-axi.tgz`, and `circus-desktop.tgz` for Circus, from `CIRCUS_NAMES=1 npm pack`. The second one uses the names of the commands of Circus ([scripts/circus-names.ts](scripts/circus-names.ts)).
+A release has two packages: `desktop-axi.tgz`, and `circus-desktop.tgz` for Circus. The second one uses the names of the commands of Circus ([scripts/circus-names.ts](scripts/circus-names.ts)). [Releases](../../docs/releases.md#release-desktop-axi) describes how a version is published.
 
 ## License
 
