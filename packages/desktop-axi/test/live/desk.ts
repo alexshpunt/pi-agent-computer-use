@@ -6,7 +6,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const MAIN = path.join(import.meta.dirname, "../../dist/main.js");
-const POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
+const ON_WINDOWS = process.platform === "win32";
+const POWERSHELL = `${ON_WINDOWS ? "C:" : "/mnt/c"}/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`;
 const run = promisify(execFile);
 
 export interface Answer {
@@ -14,7 +15,8 @@ export interface Answer {
   failed: boolean;
 }
 
-const windowsPath = async (file: string) => (await run("wslpath", ["-w", file])).stdout.trim();
+const windowsPath = async (file: string) =>
+  ON_WINDOWS ? file : (await run("wslpath", ["-w", file])).stdout.trim();
 
 export const powershell = (script: string) => run(POWERSHELL, ["-NoProfile", "-Command", script]);
 
@@ -121,7 +123,12 @@ export class Agent {
   async close(): Promise<void> {
     this.window.close();
     // The background process would keep its driver for 30 minutes.
-    await run("pkill", ["-f", `Agent ${this.session}`]).catch(() => undefined);
+    const own = `Get-CimInstance Win32_Process -Filter "Name='node.exe' and CommandLine like '%${this.session}%'"`;
+    await (
+      ON_WINDOWS
+        ? powershell(`${own} | ForEach-Object { Stop-Process -Force -Id $_.ProcessId }`)
+        : run("pkill", ["-f", `Agent ${this.session}`])
+    ).catch(() => undefined);
   }
 }
 

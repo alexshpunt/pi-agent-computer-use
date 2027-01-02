@@ -41,16 +41,12 @@ export interface BundledRuntime {
   files: Record<string, string>;
 }
 
-/** Every runtime carries cua-spacesd beside the driver, so background work such as live window streams never finds it missing. */
+/** The files of each runtime: the driver, its helper for elevated windows and the notices. */
 export const REQUIRED = [
   "cua-driver.exe",
-  "cua-cursor-theme.exe",
   "cua-driver-uia.exe",
-  "cua-spacesd.exe",
   "LICENSE.md",
   "THIRD_PARTY_NOTICES.md",
-  "cua-spacesd-LICENSE.txt",
-  "cua-spacesd-THIRD_PARTY_NOTICES.md",
 ];
 /** Where the downloaded runtime stays on this computer. */
 export const PACKAGED_RUNTIME = path.join(

@@ -6,7 +6,7 @@
  * With --covered, a window of another program is over the test window and has the focus. It runs the commands that work in the
  * background, and a command that takes the focus away fails.
  *
- * It runs in WSL. It uses the real mouse and keyboard, so nobody must work at the computer. The test window writes what it
+ * It runs in WSL and on Windows, and ends with an error if a command fails with the last driver. It uses the real mouse and keyboard, so nobody must work at the computer. The test window writes what it
  * receives into a file, so a command counts only if the program saw it, whatever the driver says.
  */
 import path from "node:path";
@@ -251,4 +251,6 @@ await withFolder(async (made) => {
   const steps = new Set(columns.flatMap(([, results]) => [...results.keys()]));
   for (const step of steps)
     console.log(`| ${step} | ${columns.map(([, r]) => r.get(step) ?? "not run").join(" | ")} |`);
+  const last = [...(columns.at(-1)?.[1].values() ?? [])];
+  if (!last.length || last.some((result) => !result.startsWith("works"))) process.exitCode = 1;
 });
