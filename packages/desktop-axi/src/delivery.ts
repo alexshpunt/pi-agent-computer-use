@@ -48,6 +48,8 @@ const NOTHING = /nothing was (changed|sent)/i;
 const NEXT_WAY = new Set([
   "background_unavailable",
   "background_occluded",
+  // A program that takes only a real pointer, such as one with WPF, lies below another window.
+  "target_occluded",
   "semantic_pattern_unsupported",
 ]);
 

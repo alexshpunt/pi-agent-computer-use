@@ -488,6 +488,16 @@ test("a covered point is told as such by the released and by the newer driver", 
   }
 });
 
+test("a click that another window covers in the background is made in front", async () => {
+  const driver = new FakeDriver(form());
+  const desktop = desktopOf(driver);
+  const reference = await referenceTo(desktop, "Save");
+  driver.on.click = ({ delivery_mode }) =>
+    delivery_mode === "foreground" ? { data: {} } : refused("target_occluded");
+  const { data } = await desktop.click({ reference });
+  assert.equal(data.real, true);
+});
+
 test("a chord names its held keys, and a scroll at a point its direction", async () => {
   const driver = new FakeDriver(form());
   const desktop = desktopOf(driver);
