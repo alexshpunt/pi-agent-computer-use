@@ -29,12 +29,12 @@ async function runInShell(command: string): Promise<string> {
 }
 
 test("the agent runs the fixed versions of both programs", async () => {
-  const manifest = JSON.parse(await readFile(path.join(root, "package.json"), "utf8")) as { dependencies: Record<string, string> };
+  const { dependencies } = JSON.parse(await readFile(path.join(root, "package.json"), "utf8")) as { dependencies: Record<string, string> };
 
   const output = await runInShell("agent-browser --version && desktop-axi --version");
 
-  expect(output).toContain(manifest.dependencies["agent-browser"]);
-  expect(manifest.dependencies["@alexshpunt/desktop-axi"]).toContain(`/v${output.trim().split(/\s+/).at(-1)}/`);
+  expect(output).toContain(dependencies["agent-browser"]);
+  expect(output.trim().split(/\s+/).at(-1)).toBe(dependencies["@alexshpunt/desktop-axi"]);
 });
 
 test("each session has its own browser and its own name on the desktop", async () => {

@@ -62,6 +62,10 @@ jobs:
       - name: Unit tests
         run: npm test
 
+      - name: Check desktop-axi
+        # Format, lint, types and its tests with a desktop in memory.
+        run: npm run check:desktop-axi
+
       - name: Integration tests
         # They run the commands in a real Pi, without a desktop or a browser.
         run: npm run test:integration

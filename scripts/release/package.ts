@@ -1,6 +1,6 @@
-/** Identity of the only package this repository releases. */
+/** Identity of the Pi package. The workflow `desktop-axi-release.yml` releases desktop-axi. */
 export const PACKAGE_NAME = "pi-agent-computer-use";
-export const REPOSITORY = "alexshpunt/pi-agent-computer-use";
+export const REPOSITORY = "alexshpunt/agent-computer-use";
 export const REPOSITORY_OWNER = "alexshpunt";
 /** Where CI keeps the candidate and Publish keeps the downloaded, verified candidate. */
 export const CANDIDATE_DIRECTORY = ".tmp/release/candidate";
