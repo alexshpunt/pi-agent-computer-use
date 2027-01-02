@@ -53,7 +53,7 @@
     "check:desktop-axi": "npm run check --workspace packages/desktop-axi"
   },
   "dependencies": {
-    "@alexshpunt/desktop-axi": "0.3.2",
+    "@alexshpunt/desktop-axi": "0.3.3",
     "agent-browser": "0.45.1"
   },
   "bundleDependencies": [

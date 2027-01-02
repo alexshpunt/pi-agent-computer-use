@@ -30,7 +30,7 @@ You need Node.js 22 or newer, and one of these:
 - Any system that reaches such a computer with SSH
 
 ```sh
-npm install -g https://github.com/alexshpunt/desktop-axi/releases/latest/download/desktop-axi.tgz
+npm install -g @alexshpunt/desktop-axi
 ```
 
 Run the same command to update. To install from a checkout, run `npm install` in the root of the repository and `npm link` in this folder.
