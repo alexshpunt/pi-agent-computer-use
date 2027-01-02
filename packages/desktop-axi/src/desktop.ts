@@ -3,7 +3,7 @@ import { regionOf } from "./arguments.ts";
 import { Activity, type Mark, type Place } from "./activity.ts";
 import { cropOf, LONG_EDGE } from "./capture.ts";
 import { codeOf, deliver, reasonOf, type Delivery, type Way } from "./delivery.ts";
-import type { Data, Driver } from "./driver.ts";
+import type { Data, Driver, Reply } from "./driver.ts";
 import { CommandError } from "./errors.ts";
 import { chordOf } from "./keys.ts";
 import type { Timeline } from "./timeline.ts";
@@ -72,6 +72,13 @@ const CLAIM_IDLE_MS = 5 * 60_000;
 const PAGE_WAIT_MS = 3000;
 /** Its windows ignore keys in the background without an error, but they take text. */
 const STORE_APP = "ApplicationFrameHost";
+
+/** The commands that change the state of a window, with the state in the words of the driver. */
+const STATES: Record<string, string> = {
+  minimize: "minimized",
+  maximize: "maximized",
+  restore: "restored",
+};
 /** The windows with the icons at the clock, by the kind that the driver gives. They are no windows of a program. */
 const TRAY_WINDOWS = { taskbar: "the taskbar", hidden_tray_icons: "the hidden icons" } as const;
 type TrayWindow = keyof typeof TRAY_WINDOWS;
@@ -874,14 +881,12 @@ export class Desktop {
       });
       if (result.data.confirmed) return result;
     }
-    const args = { pid, window_id, element_token: element.element_token, value };
-    const quiet: Way[] = [
-      { tool: "semantic_action", args: { ...args, operation: "set_value" } },
-      { tool: "set_value", args: { ...args, delivery_mode: "background" } },
-    ];
+    const { element_token } = element;
+    const args = { pid, window_id, element_token, value, delivery_mode: "background" };
     let result: Result | undefined;
-    for (const way of real ? [] : quiet) {
-      result = await this.act(window, done, [way], { element }).catch((error: unknown) => {
+    if (!real) {
+      const quiet = { tool: "set_value", args };
+      result = await this.act(window, done, [quiet], { element }).catch((error: unknown) => {
         const code = error instanceof CommandError ? error.code : undefined;
         if (code && !["human_stop", "window_claimed", "stale_reference"].includes(code))
           return undefined;
@@ -938,12 +943,11 @@ export class Desktop {
     const { modifiers, key, name } = chordOf(keys);
     const { pid, window_id } = window;
     const token = element ? { element_token: element.element_token } : {};
-    const args = modifiers.length
-      ? { pid, window_id, keys: [...modifiers, key] }
-      : { pid, window_id, key, ...token };
-    const tool = modifiers.length ? "hotkey" : "press_key";
+    const held = modifiers.length ? { modifiers } : {};
+    const args = { pid, window_id, key, ...held, ...token };
     const visible = real || window.app === STORE_APP;
-    return this.act(window, `pressed ${name}`, Desktop.ways({ tool, args }, visible), { element });
+    const ways = Desktop.ways({ tool: "press_key", args }, visible);
+    return this.act(window, `pressed ${name}`, ways, { element });
   }
 
   /** A native list gets its option directly. In all other lists the item is an element that gets selected. */
@@ -979,7 +983,7 @@ export class Desktop {
   private static selecting(args: Data): Way[] {
     return [
       { tool: "click", args: { ...args, delivery_mode: "background" } },
-      { tool: "semantic_action", args: { ...args, operation: "select" } },
+      ...Desktop.pressing(args),
     ];
   }
 
@@ -1038,21 +1042,9 @@ export class Desktop {
         element,
       });
     }
-    if (!point) {
-      const args = { pid, window_id, direction, amount, by: "line" };
-      return this.act(window, done, Desktop.ways({ tool: "scroll", args }, real));
-    }
-    const sign = direction === "up" || direction === "left" ? -amount : amount;
-    const axis = direction === "up" || direction === "down" ? "delta_y" : "delta_x";
-    const args = {
-      pid,
-      window_id,
-      ...point,
-      unit: "wheel_detents",
-      [axis]: sign,
-    };
-    const ways = this.atPoint(window, Desktop.ways({ tool: "scroll_at", args }, real));
-    return this.act(window, done, ways, { point });
+    const args = { pid, window_id, ...point, direction, amount, by: "line" };
+    const ways = Desktop.ways({ tool: "scroll", args }, real);
+    return this.act(window, done, point ? this.atPoint(window, ways) : ways, { point });
   }
 
   async drag(
@@ -1128,7 +1120,7 @@ export class Desktop {
     return this.act(
       window,
       `moved the mouse to ${what}`,
-      Desktop.ways({ tool: "move_pointer", args }, true),
+      Desktop.ways({ tool: "hover", args }, true),
       { element, point },
     );
   }
@@ -1197,36 +1189,32 @@ export class Desktop {
     };
     const done = names[operation]!;
     if (operation === "close") return this.close(window);
-    const change = async (what: string, to: Data = {}) => {
-      const reply =
-        what === "restore" && window.minimized
-          ? await this.driver.call("restore_window", {
-              pid,
-              window_id,
-              state_id: (await this.read("get_window_status", { pid, window_id })).state_id,
-            })
-          : await this.driver.call("manage_window", {
-              pid,
-              window_id,
-              state_id: (await this.read("get_window_control_state", { pid, window_id })).state_id,
-              operation: what,
-              ...to,
-              ...(Object.keys(to).length ? { unit: "windows_desktop_pixels" } : {}),
-            });
+    const call = async (tool: string, args: Data = {}) => {
+      const reply = await this.driver.call(tool, { pid, window_id, ...args });
       if (codeOf(reply) === "human_stop") this.stop();
       return reply;
     };
-    if (operation === "restore" && !window.minimized) {
-      const text = (await this.unmaximize(window)) ? "restored" : "nothing to restore:";
-      return { text: `${text} ${label(window)}`, data: { window } };
+    let reply: Reply;
+    const state = STATES[operation];
+    if (state) {
+      reply = await call("set_window_state", { state });
+      if (operation === "restore" && reply.data.before === "normal")
+        return { text: `nothing to restore: ${label(window)}`, data: { window } };
+    } else if (operation === "focus") {
+      reply = await call("bring_to_front");
+    } else {
+      const frame = () =>
+        call("set_window_frame", { ...this.windows.get(window.name)!.bounds, ...bounds });
+      reply = await frame();
+      // A maximized window has no place and size of its own.
+      if (reply.error && codeOf(reply) !== "window_minimized") {
+        const { data } = await call("set_window_state", { state: "restored" });
+        if (data.before === "maximized") {
+          await this.refresh();
+          reply = await frame();
+        }
+      }
     }
-    let reply = await change(
-      operation === "focus" && window.minimized ? "restore" : operation,
-      bounds,
-    );
-    // A maximized window has no place and size of its own.
-    if (codeOf(reply) === "window_not_normal" && (await this.unmaximize(window)))
-      reply = await change(operation, bounds);
     await this.refresh();
     const now = this.windows.get(window.name);
     // Windows rounds the invisible edges of a window, so it can stand a few pixels beside the wanted place.
@@ -1246,25 +1234,8 @@ export class Desktop {
     return { text: `${done} ${label(window)}`, data: { window: now ?? window } };
   }
 
-  private async unmaximize(window: Window): Promise<boolean> {
-    const { pid, window_id } = window;
-    const maximized = async () => {
-      const data = await this.read("get_window_control_state", { pid, window_id });
-      return (data.state as Data | undefined)?.maximized === true;
-    };
-    if (!(await maximized())) return false;
-    const quiet = await this.titleButton(window, -2);
-    const args = { pid, window_id, keys: ["win", "down"] };
-    await deliver(this.driver, Desktop.ways({ quiet, tool: "hotkey", args }, false));
-    for (let waited = 0; waited < 1000; waited += 100) {
-      await delay(100);
-      if (!(await maximized())) return true;
-    }
-    return false;
-  }
-
-  /** A button of the title bar, counted from the end: the last one closes, the one before it restores. Names have a language. */
-  private async titleButton(window: Window, place: -1 | -2): Promise<Way[]> {
+  /** The last button of the title bar. Its name has a language, so it does not help here. */
+  private async closeButton(window: Window): Promise<Way[]> {
     const { pid, window_id } = window;
     const session = "wait";
     const { elements } = await this.elements(window, { max_elements: 1500, session });
@@ -1275,7 +1246,7 @@ export class Desktop {
     );
     const button = elements
       .filter((element) => bars.has(element.parent_index ?? -1) && roleOf(element) === "button")
-      .at(place);
+      .at(-1);
     if (!button) return [];
     const args = { pid, window_id, element_token: button.element_token, session };
     return Desktop.pressing(args);
@@ -1284,11 +1255,11 @@ export class Desktop {
   private async close(window: Window): Promise<Result> {
     const { pid, window_id } = window;
     const before = new Set(this.windows.keys());
-    const args = { pid, window_id, keys: ["alt", "f4"] };
-    const button = await this.titleButton(window, -1);
+    const args = { pid, window_id, key: "f4", modifiers: ["alt"] };
+    const button = await this.closeButton(window);
     // Some programs take keys only from the real keyboard.
     for (const real of button.length ? [false] : [false, true]) {
-      const ways = Desktop.ways({ quiet: button, tool: "hotkey", args }, real);
+      const ways = Desktop.ways({ quiet: button, tool: "press_key", args }, real);
       await deliver(this.driver, ways).catch((error: unknown) => {
         if (error instanceof CommandError && error.code === "human_stop") this.stop();
         if (real) throw error;

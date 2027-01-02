@@ -118,7 +118,7 @@ function refusalError(reply: Reply): CommandError {
  */
 export async function deliver(driver: Driver, ways: Way[]): Promise<Delivery> {
   for (const [index, way] of ways.entries()) {
-    const accessibility = way.tool === "semantic_action" || way.args.uia_only === true;
+    const accessibility = way.args.uia_only === true;
     const args = { ...way.args, ...(await way.fresh?.()) };
     const reply = await driver.call(way.tool, args, accessibility ? ANSWER_MS : way.wait);
     if (accessibility && codeOf(reply) === "no_answer")

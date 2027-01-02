@@ -127,11 +127,11 @@ test("fill ends when the field has the text, and tells when it does not take it"
   const driver = new FakeDriver(form());
   const desktop = desktopOf(driver);
   const name = await referenceTo(desktop, "Name");
-  // The first way says yes and changes nothing, as some programs do.
   driver.on.set_value = ({ value }) =>
     void (driver.windows[0]!.elements![1]!.value = String(value));
   await desktop.fill(name, "Ada");
-  assert.deepEqual(driver.tools, ["semantic_action", "set_value"]);
+  assert.deepEqual(driver.tools, ["set_value"]);
+  // The driver says yes, and the program keeps its text.
   driver.on.set_value = () => undefined;
   await assert.rejects(desktop.fill(name, "Bob"), fails("not_filled"));
 });
@@ -141,7 +141,7 @@ test("fill types into a field of a Windows dialog, which ignores a value", async
   const desktop = desktopOf(driver);
   const field = driver.windows[0]!.elements![1]!;
   Object.assign(field, { class_name: "Edit", value: "Untitled" });
-  driver.on.semantic_action = ({ value }) => void (field.value = String(value));
+  driver.on.set_value = ({ value }) => void (field.value = String(value));
   driver.on.type_text = ({ text }) => void (field.value += String(text));
   const { text } = await desktop.fill(await referenceTo(desktop, "Name"), "house.png");
   assert.equal(field.value, "house.png");
@@ -486,4 +486,43 @@ test("a covered point is told as such by the released and by the newer driver", 
     driver.on.click = () => refused(code, { detail: "Paint covers it." });
     await assert.rejects(desktop.click({ reference }, { real: true }), /Another window covers/);
   }
+});
+
+test("a chord names its held keys, and a scroll at a point its direction", async () => {
+  const driver = new FakeDriver(form());
+  const desktop = desktopOf(driver);
+  await desktop.press({ window: "Order" }, "Control+Shift+s");
+  driver.on.get_window_state = () => ({
+    image: Buffer.from("png"),
+    data: { capture_id: "fresh", screenshot_width: 800, screenshot_height: 600 },
+  });
+  await desktop.screenshot("Order");
+  await desktop.scroll({ window: "Order", point: { x: 5, y: 6 } }, "left", 2);
+  const [press, scroll] = driver.sent.filter(({ tool }) => tool !== "claim_window");
+  assert.deepEqual([press!.tool, press!.args.key], ["press_key", "s"]);
+  assert.deepEqual(press!.args.modifiers, ["ctrl", "shift"]);
+  const { x, y, direction, amount } = scroll!.args;
+  assert.deepEqual({ x, y, direction, amount }, { x: 5, y: 6, direction: "left", amount: 2 });
+});
+
+test("a maximized window is restored before it gets a place", async () => {
+  const driver = new FakeDriver(form());
+  const desktop = desktopOf(driver);
+  const window = driver.windows[0]!;
+  let maximized = true;
+  driver.on.set_window_frame = (args) => {
+    if (maximized) return refused("operation_failed", { detail: "the window is maximized" });
+    const { x, y, width, height } = args as Record<"x" | "y" | "width" | "height", number>;
+    window.bounds = { x, y, width, height };
+    return { data: { effect: "confirmed" } };
+  };
+  driver.on.set_window_state = () => {
+    const before = maximized ? "maximized" : "normal";
+    maximized = false;
+    window.bounds = { x: 10, y: 10, width: 500, height: 400 };
+    return { data: { before, after: "normal" } };
+  };
+  await desktop.manage("Order", "move", { x: 70, y: 80 });
+  assert.deepEqual(window.bounds, { x: 70, y: 80, width: 500, height: 400 });
+  assert.match((await desktop.manage("Order", "restore")).text, /^nothing to restore/);
 });
