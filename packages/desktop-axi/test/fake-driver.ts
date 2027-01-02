@@ -1,5 +1,5 @@
 import type { Data, Driver, Reply } from "../src/driver.ts";
-import type { Element } from "../src/snapshot.ts";
+import type { DriverElement } from "../src/snapshot.ts";
 
 export interface FakeWindow {
   pid: number;
@@ -9,7 +9,7 @@ export interface FakeWindow {
   minimized?: boolean;
   kind?: string;
   bounds?: { x: number; y: number; width: number; height: number };
-  elements?: Partial<Element>[];
+  elements?: Partial<DriverElement>[];
 }
 
 export interface Sent {
@@ -36,14 +36,14 @@ export class FakeDriver implements Driver {
   readonly sent: Sent[] = [];
   readonly on: Record<string, Handler> = {};
   private reads = 0;
-  private readonly tokens = new Map<string, Map<string, Partial<Element>>>();
+  private readonly tokens = new Map<string, Map<string, Partial<DriverElement>>>();
 
   constructor(...windows: FakeWindow[]) {
     this.windows = windows;
   }
 
   /** The element that a call names, or nothing for a stale token. */
-  element(args: Data): Partial<Element> | undefined {
+  element(args: Data): Partial<DriverElement> | undefined {
     for (const tokens of this.tokens.values()) {
       const element = tokens.get(String(args.element_token));
       if (element) return element;
@@ -80,7 +80,7 @@ export class FakeDriver implements Driver {
   private state({ window_id, session }: Data): Data {
     const window = this.windows.find((item) => item.window_id === window_id);
     const read = ++this.reads;
-    const tokens = new Map<string, Partial<Element>>();
+    const tokens = new Map<string, Partial<DriverElement>>();
     const elements = (window?.elements ?? []).map((element, index) => {
       const element_token = `${read}:${index}`;
       tokens.set(element_token, element);

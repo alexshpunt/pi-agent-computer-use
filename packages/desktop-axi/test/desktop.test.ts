@@ -164,14 +164,17 @@ test("select takes the option of a combo box, and the item of any other list", a
 });
 
 test("check sends nothing if the box has the state already", async () => {
-  const driver = new FakeDriver(form());
-  driver.windows[0]!.elements!.push({ role: "CheckBox", name: "Gift", checked: "on" });
-  const desktop = desktopOf(driver);
-  const box = await referenceTo(desktop, "Gift");
-  await desktop.check(box, true);
-  assert.deepEqual(driver.tools, []);
-  await desktop.check(box, false);
-  assert.deepEqual(driver.tools, ["click"]);
+  // The newer driver says true for "on".
+  for (const checked of ["on", true]) {
+    const driver = new FakeDriver(form());
+    driver.windows[0]!.elements!.push({ role: "CheckBox", name: "Gift", checked });
+    const desktop = desktopOf(driver);
+    const box = await referenceTo(desktop, "Gift");
+    await desktop.check(box, true);
+    assert.deepEqual(driver.tools, []);
+    await desktop.check(box, false);
+    assert.deepEqual(driver.tools, ["click"]);
+  }
 });
 
 test("a point needs a screenshot of the window in its present size", async () => {
@@ -473,4 +476,14 @@ test("timed input goes to the driver in one call, and its points need a screensh
   // The driver refuses a timeline with a name of a picture.
   assert.equal("capture_id" in args, false);
   assert.equal(data.real, true);
+});
+
+test("a covered point is told as such by the released and by the newer driver", async () => {
+  for (const code of ["pointer_target_occluded", "target_occluded"]) {
+    const driver = new FakeDriver(form());
+    const desktop = desktopOf(driver);
+    const reference = await referenceTo(desktop, "Save");
+    driver.on.click = () => refused(code, { detail: "Paint covers it." });
+    await assert.rejects(desktop.click({ reference }, { real: true }), /Another window covers/);
+  }
 });

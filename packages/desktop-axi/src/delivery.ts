@@ -39,6 +39,7 @@ const REFUSED = new Set([
   "human_stop",
   "window_minimized",
   "pointer_target_occluded",
+  "target_occluded",
 ]);
 
 const NOTHING = /nothing was (changed|sent)/i;
@@ -57,7 +58,7 @@ export function codeOf(reply: Reply): string | undefined {
   const refusal = reply.data.refusal as Data | undefined;
   const code = reply.data.code ?? refusal?.code;
   if (typeof code === "string") return code;
-  return /\b(human_stop|window_claimed|input_busy|stale_element_token|background_unavailable|window_minimized|foreground_lost|pointer_target_occluded)\b/.exec(
+  return /\b(human_stop|window_claimed|input_busy|stale_element_token|background_unavailable|window_minimized|foreground_lost|(?:pointer_)?target_occluded)\b/.exec(
     reply.text,
   )?.[1];
 }
@@ -103,7 +104,7 @@ function refusalError(reply: Reply): CommandError {
     );
   if (code === "input_busy")
     return new CommandError("Another agent sends input now. Nothing was sent.", "Try again.", code);
-  if (code === "pointer_target_occluded")
+  if (code === "pointer_target_occluded" || code === "target_occluded")
     return new CommandError(
       `Another window covers this place. Nothing was sent. ${reasonOf(reply)}`,
       undefined,

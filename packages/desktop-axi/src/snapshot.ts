@@ -162,4 +162,12 @@ export function renderRow({ element, depth }: Row, ref: string): string {
     .join(" ");
 }
 
-export const elementsOf = (data: Data) => (data.elements ?? []) as Element[];
+/** An element as it arrives. The newer driver says true and false for the "on" and "off" of a check box. */
+export type DriverElement = Omit<Element, "checked"> & { checked?: string | boolean };
+
+export function elementsOf(data: Data): Element[] {
+  const elements = (data.elements ?? []) as DriverElement[];
+  for (const element of elements)
+    if (typeof element.checked === "boolean") element.checked = element.checked ? "on" : "off";
+  return elements as Element[];
+}

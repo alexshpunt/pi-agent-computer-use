@@ -338,12 +338,20 @@ async function windowsCacheDirectory(interop?: string): Promise<string> {
   return path.join(await windowsLocalAppData(interop), "PiComputerUse", "native-runtimes");
 }
 
+/** An own build of the driver, for people who work on it. It is not checked. */
+const ownDriver = async (file: string): Promise<string> => {
+  if ((await stat(file).catch(() => undefined))?.isFile()) return file;
+  throw new Error(`DESKTOP_AXI_DRIVER names no file: ${file}`);
+};
+
 /**
  * The driver to start. The first use downloads the pinned release with hash checks. From WSL the files run from a
  * folder of the Windows user. A folder gets its name only after all its files passed the check, so a later start
  * does not read 160 MB again.
  */
 export async function findRuntime(interop?: string): Promise<string> {
+  const own = process.env.DESKTOP_AXI_DRIVER;
+  if (own) return ownDriver(own);
   executionTarget(process.platform, process.arch, await isWsl());
   const pins = await readRuntimePins();
   const command = path.join("win32-x64", "runtime", "cua-driver.exe");
